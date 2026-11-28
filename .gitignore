@@ -11,6 +11,11 @@ result-*
 # real file lives in ~/.secrets/pi/mcp.json. See README section 11.
 pi/mcp.json
 
+# Python bytecode: the claude-router tests run with plain python3 (`python3 -m unittest
+# test_router` in hosts/liltig/claude-router), which writes __pycache__/ next to the sources.
+__pycache__/
+*.pyc
+
 # editor/OS cruft
 .DS_Store
 *.swp
