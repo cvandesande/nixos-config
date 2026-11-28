@@ -14,8 +14,16 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import cast
 
 HERE = Path(__file__).parent
+
+# The prefixes this box's service actually passes, read out of the unit's own arguments
+# rather than repeated here. router.py keeps `qwen` as its default because it is a general
+# tool, so a suite that only ever used the default kept testing a prefix nobody runs with --
+# which is how the halogen-qwen change landed with every test in this file green.
+NIX = HERE.parent / "claude-router.nix"
+SHIPPED_PREFIXES = re.findall(r'"--local-prefix ([^"]+)"', NIX.read_text()) if NIX.exists() else []
 
 
 def free_port():
@@ -38,16 +46,19 @@ class Fake(ThreadingHTTPServer):
 class FakeHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, *a):
+    def log_message(self, format, *a):
         pass
 
     def do_GET(self):
         self.do_POST()
 
     def do_POST(self):
+        # The stubs type self.server as BaseServer, which knows none of the three
+        # attributes Fake carries; one cast here beats five narrow-sighted self.server reads.
+        srv = cast("Fake", self.server)
         n = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(n)
-        self.server.seen.append((self.command, self.path, dict(self.headers), body))
+        srv.seen.append((self.command, self.path, dict(self.headers), body))
         if self.path.endswith("/hang"):
             # Never respond: watch for the router to hang up on us (it does
             # when its client disconnects), so the test can observe the abort.
@@ -59,7 +70,7 @@ class FakeHandler(BaseHTTPRequestHandler):
                     except OSError:
                         eof = True
                     if eof:
-                        self.server.aborted.set()
+                        srv.aborted.set()
                         return
             return
         if self.path.endswith("/stream"):
@@ -75,10 +86,10 @@ class FakeHandler(BaseHTTPRequestHandler):
                     time.sleep(0.25)
                 self.wfile.write(b"0\r\n\r\n")
             except (BrokenPipeError, ConnectionResetError):
-                self.server.aborted.set()
+                srv.aborted.set()
             return
         if self.path.endswith("/gzip"):
-            payload = gzip.compress(json.dumps({"from": self.server.name}).encode())
+            payload = gzip.compress(json.dumps({"from": srv.name}).encode())
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Encoding", "gzip")
@@ -86,7 +97,7 @@ class FakeHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        payload = json.dumps({"from": self.server.name, "len": len(body)}).encode()
+        payload = json.dumps({"from": srv.name, "len": len(body)}).encode()
         self.send_response(int(self.headers.get("X-Want-Status", 200)))
         self.send_header("Content-Type", "application/json")
         self.send_header("X-Upstream-Host", self.headers.get("Host", ""))
@@ -351,6 +362,56 @@ class RouterTests(unittest.TestCase):
         self.assertLess(time.time() - t0, 3)
 
 
+class ShippedPrefixTests(unittest.TestCase):
+    """Routing with the prefixes claude-router.nix passes, not router.py's default."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not SHIPPED_PREFIXES:
+            raise unittest.SkipTest(f"no --local-prefix argument found in {NIX}")
+        cls.local, cls.default = Fake("local"), Fake("default")
+        cls.port = free_port()
+        args = [sys.executable, str(HERE / "router.py"),
+                "--listen", f"127.0.0.1:{cls.port}",
+                "--local", f"http://127.0.0.1:{cls.local.server_port}",
+                "--default", f"http://127.0.0.1:{cls.default.server_port}"]
+        for prefix in SHIPPED_PREFIXES:
+            args += ["--local-prefix", prefix]
+        cls.proc = subprocess.Popen(args, stderr=subprocess.DEVNULL)
+        for _ in range(50):
+            try:
+                socket.create_connection(("127.0.0.1", cls.port), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait()
+
+    def route(self, model):
+        c, r = request(self.port, "POST", "/v1/messages", {"model": model})
+        data = json.loads(r.read())
+        c.close()
+        return data["from"]
+
+    def test_every_shipped_prefix_routes_local(self):
+        for prefix in SHIPPED_PREFIXES:
+            self.assertEqual(self.route(prefix + "-anything-else"), "local", prefix)
+
+    def test_claude_models_still_go_default(self):
+        self.assertEqual(self.route("claude-sonnet-5-5"), "default")
+
+    def test_the_dropped_qwen_alias_is_not_routed_local(self):
+        # claude-router.nix records the choice: a name from the abandoned alias has no
+        # local home, so it reaches Anthropic and is refused there. Deliberate, so it is
+        # asserted rather than derived -- re-adding `qwen` has to change this line and
+        # that comment, which is the point.
+        self.assertNotIn("qwen", SHIPPED_PREFIXES)
+        self.assertEqual(self.route("qwen3.8-flash-next-coding"), "default")
+
+
 class HoistLogTests(unittest.TestCase):
     """The router logs each system-message hoist, so it can be judged from the journal."""
 
@@ -504,20 +565,39 @@ def halogen_up():
         return False
 
 
+def halogen_model():
+    """The name halogen answers to, read from its /health rather than copied into this
+    file: it refuses no name, it answers anyway and only logs `is not a model here`, so
+    a copied string would keep these tests green across a rename while the journal
+    filled up."""
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", HALOGEN_PORT, timeout=2)
+        c.request("GET", "/health")
+        return json.loads(c.getresponse().read()).get("model") or None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
 @unittest.skipUnless(halogen_up(), f"halogen not running on :{HALOGEN_PORT}")
 class RealHalogenTests(unittest.TestCase):
-    """Real halogen as 'local', fake Anthropic as default."""
+    """Real halogen as 'local', fake Anthropic as default, on the shipped prefixes."""
+
+    model: str = ""  # set in setUpClass, which skips the class when /health names nothing
 
     @classmethod
     def setUpClass(cls):
+        name = halogen_model()
+        if not name:
+            raise unittest.SkipTest(f"{HALOGEN_PORT}/health gave no model name")
+        cls.model = name
         cls.default = Fake("default")
         cls.port = free_port()
-        cls.proc = subprocess.Popen(
-            [sys.executable, str(HERE / "router.py"),
-             "--listen", f"127.0.0.1:{cls.port}",
-             "--local", f"http://127.0.0.1:{HALOGEN_PORT}",
-             "--default", f"http://127.0.0.1:{cls.default.server_port}"],
-            stderr=subprocess.DEVNULL)
+        args = [sys.executable, str(HERE / "router.py"),
+                "--listen", f"127.0.0.1:{cls.port}",
+                "--local", f"http://127.0.0.1:{HALOGEN_PORT}",
+                "--default", f"http://127.0.0.1:{cls.default.server_port}"]
+        args += sum((["--local-prefix", p] for p in SHIPPED_PREFIXES), [])
+        cls.proc = subprocess.Popen(args, stderr=subprocess.DEVNULL)
         for _ in range(50):
             try:
                 socket.create_connection(("127.0.0.1", cls.port), 0.2).close()
@@ -535,7 +615,7 @@ class RealHalogenTests(unittest.TestCase):
 
     def test_nonstreaming(self):
         c, r = request(self.port, "POST", "/v1/messages",
-                       {"model": "qwen3.8-flash-next-coding", "max_tokens": 200,
+                       {"model": self.model, "max_tokens": 200,
                         "messages": [{"role": "user", "content": "Say hi"}]}, self.H)
         d = json.loads(r.read())
         self.assertEqual(r.status, 200)
@@ -544,12 +624,12 @@ class RealHalogenTests(unittest.TestCase):
 
     def test_streaming_sse(self):
         c, r = request(self.port, "POST", "/v1/messages",
-                       {"model": "qwen3.8-flash-next-coding", "max_tokens": 200,
+                       {"model": self.model, "max_tokens": 200,
                         "stream": True,
                         "messages": [{"role": "user", "content": "Count to five"}]},
                        self.H)
         self.assertEqual(r.status, 200)
-        self.assertIn("text/event-stream", r.getheader("Content-Type"))
+        self.assertIn("text/event-stream", r.getheader("Content-Type") or "")
         body = r.read().decode()
         self.assertIn("event: message_start", body)
         self.assertIn("event: message_stop", body)
@@ -560,7 +640,7 @@ class RealHalogenTests(unittest.TestCase):
                                    "properties": {"city": {"type": "string"}},
                                    "required": ["city"]}}]
         c, r = request(self.port, "POST", "/v1/messages",
-                       {"model": "qwen3.8-flash-next-coding", "max_tokens": 1000,
+                       {"model": self.model, "max_tokens": 1000,
                         "tools": tools, "tool_choice": {"type": "any"},
                         "messages": [{"role": "user",
                                       "content": "What's the weather in Paris?"}]},
@@ -572,13 +652,13 @@ class RealHalogenTests(unittest.TestCase):
 
     def test_count_tokens(self):
         c, r = request(self.port, "POST", "/v1/messages/count_tokens",
-                       {"model": "qwen3.8-flash-next-coding",
+                       {"model": self.model,
                         "messages": [{"role": "user", "content": "hello"}]}, self.H)
         self.assertGreater(json.loads(r.read())["input_tokens"], 0)
 
     def test_claude_code_style_midconversation_system(self):
         c, r = request(self.port, "POST", "/v1/messages",
-                       {"model": "qwen3.8-flash-next-coding", "max_tokens": 100,
+                       {"model": self.model, "max_tokens": 100,
                         "system": [{"type": "text", "text": "You are terse."}],
                         "messages": [{"role": "user", "content": "Say pong"},
                                      {"role": "system", "content": [
@@ -593,6 +673,15 @@ class RealHalogenTests(unittest.TestCase):
                        {"model": "claude-haiku-4-5-20251001", "max_tokens": 5,
                         "messages": [{"role": "user", "content": "x"}]}, self.H)
         self.assertEqual(json.loads(r.read())["from"], "default")
+
+    def test_halogens_own_name_is_one_of_the_routed_prefixes(self):
+        # The invariant the halogen-qwen change was about: the name the server reports in
+        # /health is a name the service routes to it. Measured live, so a checkpoint
+        # rename or a dropped prefix fails here instead of surfacing in the journal as a
+        # request that still worked.
+        self.assertTrue(SHIPPED_PREFIXES, f"no --local-prefix in {NIX}")
+        self.assertTrue(any(self.model.startswith(p) for p in SHIPPED_PREFIXES),
+                        f"{self.model} matches none of {SHIPPED_PREFIXES}")
 
 
 if __name__ == "__main__":
