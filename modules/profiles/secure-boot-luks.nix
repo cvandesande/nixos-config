@@ -42,6 +42,6 @@
     in
     [
       "${pkgs.systemd}/bin/udevadm trigger --action=change ${mapperDevice}"
-      "${pkgs.systemd}/bin/udevadm settle"
+      "${pkgs.systemd}/bin/udevadm settle --timeout=10"
     ];
 }
