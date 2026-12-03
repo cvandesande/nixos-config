@@ -19,8 +19,6 @@
     };
 
     initrd = {
-      systemd.enable = true;
-
       luks.devices.crypted.crypttabExtraOpts = [
         "tpm2-device=auto"
         "fido2-device=auto"
@@ -30,7 +28,6 @@
     plymouth.enable = true;
 
     consoleLogLevel = 3;
-    initrd.verbose = false;
     kernelParams = [
       "quiet"
       "udev.log_level=3"

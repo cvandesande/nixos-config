@@ -53,7 +53,6 @@
     consoleLogLevel = 4;
 
     initrd = {
-      systemd.enable = true;
       availableKernelModules = [ "virtio_pci" ];
       kernelModules = [ ];
     };

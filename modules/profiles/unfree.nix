@@ -3,6 +3,7 @@
 let
   names = [
     "discord"
+    "discord-unwrapped"
     "google-chrome"
     "obsidian"
     "packer"
