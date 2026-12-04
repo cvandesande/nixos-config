@@ -81,8 +81,7 @@ The shareable part of Pi's user config is tracked in `pi/` and symlinked into
   itself: `lastChangelogVersion` and `extensionChangelogVersions` move on their
   own, so expect churn in `git diff`.
 - `pi/models.json` → `~/.pi/agent/models.json`. halogen on `liltig:8731`
-  (reachable from any LAN host) and OpenVINO on `127.0.0.1:8000` (nomad's own
-  NPU). Both `apiKey` fields are dummies — see below.
+  (reachable from any LAN host). All `apiKey` fields are dummies — see below.
 - `pi/AGENTS.md` → `~/.pi/agent/AGENTS.md`. Instructions Pi loads in every
   project. One section so far: `rtk` condenses some bash output, so a short
   result is recovered with `rtk recall` rather than by trusting it. Its own
@@ -102,10 +101,9 @@ dummies for the local servers (`none`, `local`). Pi rewrites the file through th
 symlink, so a key typed into a provider dialog can end up in a public
 repository — read `git diff` before committing.
 
-One shared file also means two per-host mismatches: `openvino` points at
-`127.0.0.1:8000` and only answers on nomad, so `liltig` and `nuc` list a model
-that can never connect; and with `defaultProvider: "halogen"`, a host that cannot
-reach liltig has a dead default model until another is chosen with `/model`.
+One shared file also means a per-host mismatch: with `defaultProvider: "halogen"`,
+a host that cannot reach liltig has a dead default model until another is chosen
+with `/model`.
 
 Symlinks into this working tree rather than `PI_CODING_AGENT_DIR` aimed at
 `/nix/store`: Pi writes into its agent directory (in-place `writeFileSync` on
