@@ -1,0 +1,21 @@
+{
+  // Extensions import pi's own packages, node types and typebox, which exist only inside the managed
+  // pi install; pi/node_modules is a symlink to it (README section 11), and `pi update` means re-running
+  // that link. A stale link shows up as unresolved-import warnings here, never as a quietly wrong check.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023"], // toReversed()
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "strict": true,
+    "noImplicitOverride": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "useUnknownInCatchVariables": true,
+    "noFallthroughCasesInSwitch": true,
+    "noEmit": true,
+    "skipLibCheck": false
+  },
+  "include": ["extensions/**/*.ts"]
+}

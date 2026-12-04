@@ -90,6 +90,11 @@ The shareable part of Pi's user config is tracked in `pi/` and symlinked into
 - `pi/extensions/halogen-npu.ts` → `~/.pi/agent/extensions/halogen-npu.ts`.
   flux2 image and decider classifier models on the NPU. Honours `HALOGEN_BASE`
   if a host must point elsewhere.
+- `pi/extensions/halogen-review.ts` → `~/.pi/agent/extensions/halogen-review.ts`.
+  Reviews each `bash`/`edit`/`write` call with that same decider model before it
+  runs, and blocks what it is certain about. `HALOGEN_REVIEW=0` turns it off;
+  `HALOGEN_REVIEW_DEBUG=1` logs every verdict. See the header of the file for what
+  it measures well and what it does not.
 
 `models.json` is tracked, so it must never carry a real key. Pi keeps real
 credentials in the untracked `auth.json`, and the `apiKey` fields here are
@@ -145,7 +150,14 @@ ln -sfn ~/nixos-config/pi/settings.json             ~/.pi/agent/settings.json
 ln -sfn ~/nixos-config/pi/models.json               ~/.pi/agent/models.json
 ln -sfn ~/nixos-config/pi/AGENTS.md                 ~/.pi/agent/AGENTS.md
 ln -sfn ~/nixos-config/pi/extensions/halogen-npu.ts ~/.pi/agent/extensions/halogen-npu.ts
+ln -sfn ~/nixos-config/pi/extensions/halogen-review.ts ~/.pi/agent/extensions/halogen-review.ts
 ln -sfn ~/.secrets/pi/mcp.json                      ~/.pi/agent/mcp.json
+
+# 2b. pi/tsconfig.json type-checks the two extensions above, and their imports (pi's own
+# packages, node types, typebox) exist only inside pi's managed install. This is why
+# pi/node_modules is gitignored: re-run it after `pi update`, which changes the release dir.
+ln -sfn ~/.pi/agent/install/releases/$(cat ~/.pi/agent/install/current-version)/node_modules \
+        ~/nixos-config/pi/node_modules
 
 # 3. The bash rewriter is rtk's file, not the repo's, so rtk installs it. Without
 #    it nothing is rewritten and nothing complains. It only writes that one file:

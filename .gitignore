@@ -11,6 +11,13 @@ result-*
 # real file lives in ~/.secrets/pi/mcp.json. See README section 11.
 pi/mcp.json
 
+# Pi: pi/tsconfig.json resolves the extension imports (pi's own packages, node types,
+# typebox) through this symlink into the managed pi install, which is the only place those
+# packages exist. It names a versioned release directory, so `pi update` means re-running
+# the ln -sfn in README section 11; a stale link shows up as unresolved-import warnings on
+# the extension files, never as a quietly wrong type check.
+pi/node_modules
+
 # Python bytecode: the claude-router tests run with plain python3 (`python3 -m unittest
 # test_router` in hosts/liltig/claude-router), which writes __pycache__/ next to the sources.
 __pycache__/
