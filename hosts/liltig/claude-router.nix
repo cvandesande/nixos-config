@@ -13,6 +13,26 @@
 # `qwen3.8-flash-next-coding` alias -- Claude Code pins it in ~/.claude.json clientDataCacheSlots,
 # whether a resume replays it is unchecked -- is sent to api.anthropic.com, which rejects it as an
 # invalid model. Loud failure, after the prompt left the box; accepted to keep one prefix.
+#
+# Tool-call review. In auto mode Claude Code asks the API to review each tool call, and a reply
+# that answers nothing makes it stop asking for the whole session, so every local reply has to
+# answer. What it answers is chosen by --review-url, and this unit sets none of it:
+#
+#   unset (here)  every local call is answered "not reviewed", which keeps the session's review
+#                 for the calls the API did see but leaves this call to Claude Code's own check.
+#                 A sub-agent has nobody to ask, so a local call needing review is denied there
+#                 until a reviewer is configured (reported in the commit that added this; not
+#                 reproduced against a real sub-agent).
+#   local         a model answers ALLOW or BLOCK per call, from Claude Code's own policy and the
+#                 user's words, never from tool output.
+#   URL           the same, against another Anthropic-style endpoint.
+#   allow         nothing reviews: reviewed calls are answered not flagged and run unchecked.
+#
+# To try the reviewer on halogen itself, append to ExecStart:
+#   "--review-url local" "--review-model halogen-qwen3.8-flash-next"
+# Measured against the running halogen: a verdict in 1.3-2.4s per call, correct on force-push,
+# curl-pipe-shell, exfiltration and a prompt-injection attempt. Any reviewer failure leaves the
+# call "not reviewed", so a slow or dead reviewer costs latency, never a wrong approval.
 {
   environment.sessionVariables.ANTHROPIC_BASE_URL = "http://127.0.0.1:8090";
 
