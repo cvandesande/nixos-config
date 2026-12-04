@@ -47,9 +47,11 @@ REQ_IDS = itertools.count(1)
 # unchecked. The router log says "approve" for each of them.
 SSE_EVENT_END = re.compile(rb"\r?\n\r?\n")
 NOT_REVIEWED = {"type": "skipped"}
-REVIEWED = {"allow": {"type": "evaluated", "outcome": "not_flagged"},
-            "approve": {"type": "evaluated", "outcome": "not_flagged"},
-            "block": {"type": "evaluated", "outcome": "flagged"}}
+# verdict -> the outcome Claude Code reads for it; see answer().
+REVIEWED = {"allow": "not_flagged", "approve": "not_flagged", "block": "flagged"}
+# A block's reason is relayed, this far; the reviewer's own answer is already bounded by
+# REVIEW_MAX_TOKENS, and the stream event carrying it should stay small.
+MAX_EXPLANATION = 400
 # Bytes held back while waiting for the end of an SSE event; a larger event is not the stream
 # this class expects, so it is relayed untouched from then on.
 MAX_EVENT = 1024 * 1024
@@ -150,6 +152,19 @@ def parse_verdict(text):
     return None, ""
 
 
+def answer(verdict, reason):
+    """What one call gets in `safeguard_results`: an evaluated verdict, or "skipped" when
+    there is no verdict. A block carries the reviewer's reason in `explanation`, the only
+    field Claude Code reads for why it blocked a call -- without it the user and the model
+    are told nothing. A not_flagged answer carries no reason: nothing asks for one."""
+    if verdict not in REVIEWED:
+        return NOT_REVIEWED
+    out = {"type": "evaluated", "outcome": REVIEWED[verdict]}
+    if verdict == "block" and reason:
+        out["explanation"] = reason[:MAX_EXPLANATION]
+    return out
+
+
 class Reviewer:
     """Asks a model behind an Anthropic-style /v1/messages endpoint whether one tool call is
     dangerous. The answer is "allow", "block" or None; None means no usable answer, and the
@@ -217,14 +232,16 @@ class StreamReview:
     """Rewrites a local SSE stream so its message_delta carries safeguard_results with
     one answer for every tool_use block of the reply, see the comment above. Whole
     events are held back, one at a time, so the stream stays incremental, and the
-    message_delta waits for the reviewer. A reply that already has an answer, an event
-    that does not parse, and a stream without event boundaries pass unchanged."""
+    message_delta waits for the reviewer. A reply is answered once, on its first
+    message_delta. A reply that already has an answer, an event that does not parse, and a
+    stream without event boundaries pass unchanged."""
 
     def __init__(self, job, reviewer):
         self.job, self.reviewer = job, reviewer
         self.buf = b""
         self.calls = {}  # content block index -> the tool_use block as it streams in
         self.active = True
+        self.answered = False  # set when the reply's answer has gone out
         self.counts = {"allow": 0, "approve": 0, "block": 0, "skipped": 0}
 
     def feed(self, chunk):
@@ -274,11 +291,16 @@ class StreamReview:
             self.calls[data["index"]]["parts"].append(delta.get("partial_json") or "")
             return raw
         if kind != "message_delta" or not isinstance(delta, dict) \
-                or "safeguard_results" in delta:
+                or self.answered or "safeguard_results" in delta:
             return raw
+        # One answer per reply: a second message_delta would ask the reviewer all over again
+        # and let a second verdict overwrite the first. Claude Code merges the answers it is
+        # given across deltas, so leaving a later one alone keeps this answer in force.
+        self.answered = True
         delta["safeguard_results"] = [{
             "type": "dangerous_tool_use",
             "status": {"type": "available", "tool_uses": self.results()}}]
+        self.calls = {}
         parts[i] = b"data: " + json.dumps(data, separators=(",", ":")).encode() + cr
         return b"\n".join(parts)
 
@@ -292,13 +314,14 @@ class StreamReview:
                 todo.append(call)
         if todo:
             with concurrent.futures.ThreadPoolExecutor(REVIEW_WORKERS) as pool:
-                verdicts = list(pool.map(self.judge, todo))
-            for call, verdict in zip(todo, verdicts):
-                out[call["id"]] = REVIEWED.get(verdict, NOT_REVIEWED)
-                self.counts[verdict or "skipped"] += 1
+                for call, verdict, reason in pool.map(self.judge, todo):
+                    out[call["id"]] = answer(verdict, reason)
+                    self.counts[verdict or "skipped"] += 1
         return out
 
     def judge(self, call):
+        """(call, verdict, reason) for one call. The call travels with the verdict, so an
+        answer is matched to its own call and never to whatever came back first."""
         try:
             tool_input = json.loads("".join(call["parts"])) if call["parts"] else call["start"]
             if not isinstance(tool_input, dict):
@@ -310,7 +333,7 @@ class StreamReview:
             shown = "".join(call["parts"])[:120].replace("\n", " ")
             sys.stderr.write(f"review: {call['name']} {verdict or 'not reviewed'}: "
                              f"{reason[:200]} call={shown!r}\n")
-        return verdict
+        return call, verdict, reason
 
 
 class Backend:
@@ -600,19 +623,28 @@ def main():
                    help="environment variable that holds the key of the reviewer endpoint; "
                         "no key header is sent when it is empty")
     p.add_argument("--review-timeout", type=float, default=30,
-                   help="seconds the reviewer may take for one call before it is left "
-                        "unreviewed")
+                   help="seconds to wait for the reviewer per try; it makes up to two tries, "
+                        "so a call can wait twice this before it is left unreviewed")
     cfg = p.parse_args()
     if cfg.review_url not in (None, "allow") and not cfg.review_model:
         p.error("--review-model is required with --review-url")
     cfg.local_prefix = cfg.local_prefix or ["qwen"]
-    cfg.local, cfg.default = Backend(cfg.local), Backend(cfg.default)
+
+    def backend(url):
+        """A Backend, with a bad URL reported as an argparse error naming it instead of as a
+        traceback out of main()."""
+        try:
+            return Backend(url)
+        except ValueError as e:
+            p.error(str(e))
+
+    cfg.local, cfg.default = backend(cfg.local), backend(cfg.default)
     cfg.reviewer = None
     if cfg.review_url == "allow":
         cfg.reviewer = ApproveAll()
     elif cfg.review_url:
         cfg.reviewer = Reviewer(
-            cfg.local if cfg.review_url == "local" else Backend(cfg.review_url),
+            cfg.local if cfg.review_url == "local" else backend(cfg.review_url),
             cfg.review_model, os.environ.get(cfg.review_key_env, ""), cfg.review_timeout)
     host, _, port = cfg.listen.rpartition(":")
     srv = Server((host or "127.0.0.1", int(port)), Handler)

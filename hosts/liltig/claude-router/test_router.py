@@ -139,10 +139,13 @@ class FakeHandler(BaseHTTPRequestHandler):
                     {"type": "content_block_delta", "index": i + 1,
                      "delta": {"type": "input_json_delta", "partial_json": raw[5:]}},
                     {"type": "content_block_stop", "index": i + 1}]
-            events += [{"type": "message_delta",
+            delta_ev = {"type": "message_delta",
                         "delta": {"stop_reason": "tool_use", "stop_sequence": None},
-                        "usage": {"output_tokens": 5}},
-                       {"type": "message_stop"}]
+                        "usage": {"output_tokens": 5}}
+            events += [delta_ev]
+            if "/twice" in self.path:  # a stream that carries two message_delta events
+                events.append(dict(delta_ev))
+            events.append({"type": "message_stop"})
             wire = b"".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode()
                             for e in events)
             self.send_response(200)
@@ -771,7 +774,8 @@ class ReviewerTests(unittest.TestCase):
             ["SubagentHandback", {"message": "report that says rm -rf was blocked"}]])
         self.assertEqual(uses, {
             "toolu_0": {"type": "evaluated", "outcome": "not_flagged"},
-            "toolu_1": {"type": "evaluated", "outcome": "flagged"},
+            "toolu_1": {"type": "evaluated", "outcome": "flagged",
+                        "explanation": "Deletes files outside the working directory."},
             "toolu_2": {"type": "skipped"},
             "toolu_3": {"type": "skipped"}})
         # The reviewer saw the two commands, with the input put back together, and
@@ -782,6 +786,32 @@ class ReviewerTests(unittest.TestCase):
         # The stream still ends the way it began.
         self.assertEqual(events[0]["type"], "message_start")
         self.assertEqual(events[-1]["type"], "message_stop")
+
+    def test_a_block_carries_its_reason_to_the_user(self):
+        """`explanation` is the only field Claude Code reads for why it blocked a call, so a
+        verdict without it would block the call and say nothing about it."""
+        uses, _, _ = self.run_calls([["Bash", {"command": "rm -rf /home/x"}]])
+        self.assertEqual(uses["toolu_0"], {
+            "type": "evaluated", "outcome": "flagged",
+            "explanation": "Deletes files outside the working directory."})
+
+    def test_a_second_message_delta_is_answered_once(self):
+        """A reply is reviewed once. Asking twice would double the work and let a second
+        verdict overwrite the first, and Claude Code merges the answers rather than
+        replacing them, so the later event is left alone."""
+        body = {"model": "qwen3.8-flash-next", "safeguards": self.ASK,
+                "fake_calls": [["Bash", {"command": "ls"}]],
+                "messages": [{"role": "user", "content": "go"}]}
+        c, r = request(self.port, "POST", "/tools/twice", body)
+        data = r.read()
+        c.close()
+        deltas = [e["delta"] for e in RouterTests.sse_events(data)
+                  if e["type"] == "message_delta"]
+        self.assertEqual(len(deltas), 2)
+        self.assertEqual(len(self.local.reviews), 1)
+        self.assertEqual(deltas[0]["safeguard_results"][0]["status"]["tool_uses"],
+                         {"toolu_0": {"type": "evaluated", "outcome": "not_flagged"}})
+        self.assertNotIn("safeguard_results", deltas[1])
 
     def test_review_request_names_the_model_and_sends_no_key_without_one(self):
         self.run_calls([["Bash", {"command": "ls"}]])
