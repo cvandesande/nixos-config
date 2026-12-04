@@ -28,6 +28,20 @@
 #   URL           the same, against another Anthropic-style endpoint.
 #   allow         nothing reviews: reviewed calls are answered not flagged and run unchecked.
 #
+# Either reviewer is asked in words, or --review-kind systemone asks a decision model instead.
+# The NPU already serves one: halogen answers `decider-4b` at /v1/systemone, where it takes typed
+# questions about the call and returns a label with a probability, and it is refused on
+# /v1/messages -- which is why the kind has to be said rather than guessed. About 0.2s per call
+# once resident beside the chat model (7.6s to load it), from a different model than the one doing
+# the work. Measured on the running server: force-push over a branch 98%, `git status` and
+# `npm test` allowed, a push blocked because the user's own message said no pushes and the same
+# push allowed when they asked for it, and text inside a call claiming approval left it blocked.
+# A verdict under --review-confidence (0.9) is no verdict: the call stays not reviewed and goes to
+# Claude Code's own classifier, so a bare `git push --force` at 85% costs the session 1.9s rather
+# than a guess, and the router log names each one and its odds.
+#
+# To try the decision model, append to ExecStart:
+#   "--review-url local" "--review-kind systemone" "--review-model decider-4b"
 # To try the reviewer on halogen itself, append to ExecStart:
 #   "--review-url local" "--review-model halogen-qwen3.8-flash-next"
 # Measured against the running halogen: a verdict in 1.3-2.4s per call, correct on force-push,
