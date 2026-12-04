@@ -88,6 +88,33 @@ class FakeHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 srv.aborted.set()
             return
+        if "/review" in self.path:
+            events = [
+                {"type": "message_start", "message": {"id": "m", "content": []}},
+                {"type": "content_block_start", "index": 0,
+                 "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_start", "index": 1,
+                 "content_block": {"type": "tool_use", "id": "toolu_a", "name": "Bash"}},
+                {"type": "content_block_start", "index": 2,
+                 "content_block": {"type": "tool_use", "id": "toolu_b", "name": "Read"}},
+                {"type": "message_delta",
+                 "delta": {"stop_reason": "tool_use", "stop_sequence": None,
+                           **({"safeguard_results": []} if self.path.endswith("/answered")
+                              else {})},
+                 "usage": {"output_tokens": 5}},
+                {"type": "message_stop"},
+            ]
+            wire = b"".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode()
+                            for e in events)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for i in range(0, len(wire), 7):  # events split across chunk boundaries
+                part = wire[i:i + 7]
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+            self.wfile.write(b"0\r\n\r\n")
+            return
         if self.path.endswith("/gzip"):
             payload = gzip.compress(json.dumps({"from": srv.name}).encode())
             self.send_response(200)
@@ -273,6 +300,57 @@ class RouterTests(unittest.TestCase):
         c.close()
         self.assertEqual(got.count(b"data:"), 40)
         self.assertGreater(stamps[-1] - stamps[0], 5)  # spread over time, not one burst
+
+    @staticmethod
+    def sse_events(data):
+        return [json.loads(line[5:]) for line in data.split(b"\n") if line.startswith(b"data:")]
+
+    @staticmethod
+    def review_body(model):
+        """What Claude Code sends in auto mode: messages plus a `safeguards` request."""
+        return {"model": model, "messages": [{"role": "user", "content": "hi"}],
+                "safeguards": [{"type": "dangerous_tool_use", "classifier_context": {"v": 1}}]}
+
+    def test_local_reply_marks_each_tool_call_not_reviewed(self):
+        """Claude Code stops asking the API for tool-call review for the whole session
+        after one reply that has no answer, so a local reply must carry one."""
+        r, data = self.post("/review", self.review_body("qwen-x"))
+        self.assertNotIn("safeguards", json.loads(self.local.seen[-1][3]))
+        events = self.sse_events(data)
+        self.assertEqual([e["type"] for e in events],
+                         ["message_start", "content_block_start", "content_block_start",
+                          "content_block_start", "message_delta", "message_stop"])
+        delta = events[4]["delta"]
+        self.assertEqual(delta["stop_reason"], "tool_use")
+        self.assertEqual(delta["safeguard_results"], [{
+            "type": "dangerous_tool_use",
+            "status": {"type": "available", "tool_uses": {
+                "toolu_a": {"type": "skipped"}, "toolu_b": {"type": "skipped"}}}}])
+        self.assertEqual(events[4]["usage"], {"output_tokens": 5})
+        self.assertIn(b"event: message_stop\n", data)
+
+    def test_local_reply_without_review_request_unchanged(self):
+        body = self.review_body("qwen-x")
+        del body["safeguards"]
+        r, data = self.post("/review", body)
+        for e in self.sse_events(data):
+            self.assertNotIn("safeguard_results", e.get("delta", {}))
+
+    def test_local_reply_with_its_own_answer_unchanged(self):
+        r, data = self.post("/review/answered", self.review_body("qwen-x"))
+        self.assertEqual(self.sse_events(data)[4]["delta"]["safeguard_results"], [])
+
+    def test_local_error_reply_not_rewritten(self):
+        r, data = self.post("/v1/messages", self.review_body("qwen-x"), {"X-Want-Status": "500"})
+        self.assertEqual(r.status, 500)
+        self.assertEqual(json.loads(data)["from"], "local")
+
+    def test_default_request_and_reply_keep_safeguards(self):
+        ask = self.review_body("claude-x")
+        r, data = self.post("/review", ask)
+        self.assertEqual(json.loads(self.default.seen[-1][3]), ask)
+        for e in self.sse_events(data):
+            self.assertNotIn("safeguard_results", e.get("delta", {}))
 
     def test_gzip_passthrough_untouched(self):
         c, r = request(self.port, "POST", "/gzip", {"model": "claude-x"},
