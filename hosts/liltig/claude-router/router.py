@@ -11,6 +11,7 @@ import argparse
 import http.client
 import itertools
 import json
+import re
 import select
 import socket
 import sys
@@ -28,6 +29,77 @@ CHUNK = 16 * 1024
 MAX_BODY = 256 * 1024 * 1024
 # Per-request id for the outcome log; next() on itertools.count is atomic.
 REQ_IDS = itertools.count(1)
+
+# In auto mode Claude Code asks the Anthropic API to review tool calls: the request carries
+# a top-level `safeguards` field and the stream's message_delta answers in
+# `safeguard_results`. The local backend runs no review. A reply without an answer makes
+# Claude Code conclude that the whole session has none, so it stops asking and the actions
+# of the Claude model need approval too, for as long as that process lives. So the router
+# adds a per-call "skipped" answer to every local reply: no server review for this call, and
+# the session keeps its review for the calls the API did see.
+SSE_EVENT_END = re.compile(rb"\r?\n\r?\n")
+NOT_REVIEWED = {"type": "skipped"}
+# Bytes held back while waiting for the end of an SSE event; a larger event is not the stream
+# this class expects, so it is relayed untouched from then on.
+MAX_EVENT = 1024 * 1024
+
+
+class SkippedReview:
+    """Rewrites a local SSE stream so its message_delta carries safeguard_results with
+    "skipped" for every tool_use block of the reply. Whole events are held back, one at a
+    time, so the stream stays incremental. A reply that already has an answer, an event that
+    does not parse, and a stream without event boundaries pass unchanged."""
+
+    def __init__(self):
+        self.buf = b""
+        self.tool_ids = []
+        self.active = True
+
+    def feed(self, chunk):
+        if not self.active:
+            return chunk
+        self.buf += chunk
+        out = []
+        while (m := SSE_EVENT_END.search(self.buf)) is not None:
+            out.append(self.event(self.buf[:m.end()]))
+            self.buf = self.buf[m.end():]
+        if len(self.buf) > MAX_EVENT:
+            self.active = False
+            out.append(self.buf)
+            self.buf = b""
+        return b"".join(out)
+
+    def finish(self):
+        rest, self.buf = self.buf, b""
+        return rest
+
+    def event(self, raw):
+        parts = raw.split(b"\n")
+        i = next((n for n, line in enumerate(parts) if line.startswith(b"data:")), None)
+        if i is None:
+            return raw
+        cr = b"\r" if parts[i].endswith(b"\r") else b""
+        try:
+            data = json.loads(parts[i][5:])
+        except ValueError:
+            return raw
+        if not isinstance(data, dict):
+            return raw
+        block = data.get("content_block")
+        if (data.get("type") == "content_block_start" and isinstance(block, dict)
+                and block.get("type") == "tool_use" and isinstance(block.get("id"), str)):
+            self.tool_ids.append(block["id"])
+            return raw
+        delta = data.get("delta")
+        if data.get("type") != "message_delta" or not isinstance(delta, dict) \
+                or "safeguard_results" in delta:
+            return raw
+        delta["safeguard_results"] = [{
+            "type": "dangerous_tool_use",
+            "status": {"type": "available",
+                       "tool_uses": {t: NOT_REVIEWED for t in self.tool_ids}}}]
+        parts[i] = b"data: " + json.dumps(data, separators=(",", ":")).encode() + cr
+        return b"\n".join(parts)
 
 
 class Backend:
@@ -100,22 +172,24 @@ class Handler(BaseHTTPRequestHandler):
         top-level `system` field. Later ones become role="user" where they stand:
         hoisting them would grow `system` mid-conversation and shift every token
         after it, so halogen re-prefilled the whole history on each new one.
-        Returns (body, number hoisted, number converted); the body is untouched
-        when there is nothing to change."""
+        The `safeguards` field is dropped too, because halogen cannot act on it, see
+        SkippedReview. Returns (body, number hoisted, number converted, whether
+        `safeguards` was there); the body is untouched when there is nothing to change."""
         try:
             data = json.loads(body)
             msgs = data["messages"]
             is_sys = [isinstance(m, dict) and m.get("role") == "system" for m in msgs]
         except (ValueError, KeyError, TypeError):
-            return body, 0, 0
+            return body, 0, 0, False
+        review = data.pop("safeguards", None) is not None
         lead = 0
         while lead < len(msgs) and is_sys[lead]:
             lead += 1
         # An empty system entry (Claude Code's per-turn effort marker) says nothing, and an empty user message would be rejected.
         later = [(m, s) for m, s in zip(msgs[lead:], is_sys[lead:]) if not (s and not m.get("content"))]
         converted = sum(s for _, s in later)
-        if not lead and len(later) == len(msgs) - lead and not converted:
-            return body, 0, 0
+        if not lead and len(later) == len(msgs) - lead and not converted and not review:
+            return body, 0, 0, False
         blocks = []
         for m in msgs[:lead]:
             c = m.get("content")
@@ -129,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
                 sysf = [{"type": "text", "text": sysf}]
             data["system"] = (sysf or []) + blocks
         data["messages"] = [dict(m, role="user") if s else m for m, s in later]
-        return json.dumps(data).encode(), lead, converted
+        return json.dumps(data).encode(), lead, converted, review
 
     # -- proxying ----------------------------------------------------------
     def proxy(self):
@@ -145,12 +219,15 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write(f"{self.command} {self.path} model={model!r} -> "
                          f"{kind} {backend.url} id={req_id}\n")
 
+        review = False
         if kind == "LOCAL":
-            body, hoisted, converted = self.adapt_local(body)
+            body, hoisted, converted, review = self.adapt_local(body)
             if hoisted:
                 sys.stderr.write(f"hoisted {hoisted} system message(s) into `system`\n")
             if converted:
                 sys.stderr.write(f"converted {converted} system message(s) to user in place\n")
+            if review:
+                sys.stderr.write("dropped `safeguards`; the reply marks its tool calls not reviewed\n")
 
         headers = {}
         for k, v in self.headers.items():
@@ -216,10 +293,14 @@ class Handler(BaseHTTPRequestHandler):
         first_byte = time.monotonic() - t_start
 
         sent = 0
+        skip = None
+        if (review and resp.status == 200 and not resp.getheader("Content-Encoding")
+                and "text/event-stream" in (resp.getheader("Content-Type") or "")):
+            skip = SkippedReview()
         try:
             self.send_response_only(resp.status, resp.reason)
             for k, v in resp.getheaders():
-                if k.lower() in HOP_BY_HOP:
+                if k.lower() in HOP_BY_HOP or (skip and k.lower() == "content-length"):
                     continue
                 self.send_header(k, v)
             self.send_header("Connection", "close")
@@ -230,10 +311,15 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 chunk = resp.read1(CHUNK)
                 if not chunk:
+                    if skip:
+                        tail = skip.finish()
+                        self.wfile.write(tail)
+                        sent += len(tail)
                     break
-                self.wfile.write(chunk)
+                out = skip.feed(chunk) if skip else chunk
+                self.wfile.write(out)
                 self.wfile.flush()
-                sent += len(chunk)
+                sent += len(out)
         except (BrokenPipeError, ConnectionResetError):
             log_gone("streaming")  # client went away; closing upstream aborts generation
         except (OSError, http.client.HTTPException) as e:
