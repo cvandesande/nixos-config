@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
 from urllib.parse import urlsplit
 
 # RFC 7230 hop-by-hop headers, never forwarded in either direction.
@@ -341,7 +342,12 @@ class Backend:
         u = urlsplit(url)
         self.url = url.rstrip("/")
         self.tls = u.scheme == "https"
-        self.host = u.hostname
+        host = u.hostname
+        if not host:
+            # Checked here so a bad --local/--default/--review-url is a startup error naming
+            # the URL, not a connection failure in the middle of a request.
+            raise ValueError(f"no host in the URL {url!r}")
+        self.host: str = host
         self.port = u.port or (443 if self.tls else 80)
         self.host_header = u.netloc
         self.prefix = u.path.rstrip("/")
@@ -357,7 +363,14 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     server_version = "claude-router/1.0"
 
-    def log_message(self, fmt, *args):
+    @property
+    def cfg(self):
+        """This server's config. The base class types `self.server` as BaseServer, which
+        carries no cfg, and that attribute cannot be retyped here because a mutable
+        attribute's type is invariant -- so one cast, and every read goes through it."""
+        return cast("Server", self.server).cfg
+
+    def log_message(self, format, *args):
         pass  # replaced by explicit route logging
 
     # -- request body ------------------------------------------------------
@@ -385,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- routing -----------------------------------------------------------
     def pick(self, body):
-        cfg = self.server.cfg
+        cfg = self.cfg
         model = None
         if body:
             try:
@@ -453,7 +466,7 @@ class Handler(BaseHTTPRequestHandler):
         req_id = next(REQ_IDS)
         t_start = time.monotonic()  # outcome timings start when the body is read
         backend, model = self.pick(body)
-        kind = "LOCAL" if backend is self.server.cfg.local else "DEFAULT"
+        kind = "LOCAL" if backend is self.cfg.local else "DEFAULT"
         sys.stderr.write(f"{self.command} {self.path} model={model!r} -> "
                          f"{kind} {backend.url} id={req_id}\n")
 
@@ -477,7 +490,7 @@ class Handler(BaseHTTPRequestHandler):
         if body or self.command in ("POST", "PUT", "PATCH"):
             headers["Content-Length"] = str(len(body))
 
-        conn = backend.connect(self.server.cfg.timeout)
+        conn = backend.connect(self.cfg.timeout)
         done = threading.Event()  # set by this thread when the request is over
         gone = threading.Event()  # set by the watcher when the client hung up
 
@@ -534,7 +547,7 @@ class Handler(BaseHTTPRequestHandler):
         skip = None
         if (review is not None and resp.status == 200 and not resp.getheader("Content-Encoding")
                 and "text/event-stream" in (resp.getheader("Content-Type") or "")):
-            skip = StreamReview(review, self.server.cfg.reviewer)
+            skip = StreamReview(review, self.cfg.reviewer)
         try:
             self.send_response_only(resp.status, resp.reason)
             for k, v in resp.getheaders():
@@ -598,10 +611,16 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
+    cfg: "argparse.Namespace"  # set in main() before the first request is served
+
+
+# argparse wants a one-line description; it is the first line of the module docstring, which
+# is None when the interpreter runs with -OO.
+DESCRIPTION = (__doc__ or "claude-router").splitlines()[0]
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(description=DESCRIPTION)
     p.add_argument("--listen", default="127.0.0.1:8090")
     p.add_argument("--local", default="http://127.0.0.1:8731")
     p.add_argument("--default", default="https://api.anthropic.com")

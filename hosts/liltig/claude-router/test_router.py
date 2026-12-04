@@ -912,6 +912,12 @@ class ReviewerUrlTests(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("--review-model is required", r.stderr)
 
+    def test_a_url_without_a_host_is_refused_at_startup(self):
+        r = subprocess.run([sys.executable, str(HERE / "router.py"), "--local", "no-such-host"],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no host in the URL", r.stderr)
+
 
 class ApproveAllTests(unittest.TestCase):
     """The router with --review-url allow: nothing reviews, and a call that would be
