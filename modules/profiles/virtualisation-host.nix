@@ -44,8 +44,6 @@
   virtualisation = {
     podman = {
       enable = true;
-
-      # /bin/docker symlinks to podman for docs and muscle memory; no buildx or compose, and a bare `docker run` uses root's store, not the unit's.
       dockerCompat = true;
     };
 
