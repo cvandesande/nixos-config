@@ -25,7 +25,20 @@
   boot.binfmt.preferStaticEmulators = true;
 
   # chattr/lsattr: +C is the only way to set and read NOCOW on a shared btrfs (btrfs(5)).
-  environment.systemPackages = [ pkgs.e2fsprogs ];
+  environment.systemPackages = [
+    pkgs.e2fsprogs
+
+    # Build clients that must exist on their own BEFORE pkgs.docker is removed.
+    # `docker buildx` is not a standalone install today: the docker CLI wrapper
+    # injects DOCKER_CLI_PLUGIN_DIRS pointing at pkgs.docker-buildx, so removing
+    # docker silently removes the buildx (and compose) client with it.
+    # pkgs.buildkit supplies buildctl for the standalone daemon's cache/GC
+    # inspection. Digest reads use crane, already in profiles/dev-toolchain.nix.
+    # Context: dockers/talos/tirnanog/rockpi/PODMAN.md (podman port).
+    # skopeo deliberately not added: the port reads digests with crane.
+    pkgs.buildkit
+    pkgs.docker-buildx
+  ];
 
   # +C: no CoW, to avoid btrfs fragmentation. Mount options cannot do this per subvolume (btrfs(5)), and it covers only inodes created after it.
   systemd.tmpfiles.rules = [
