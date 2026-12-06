@@ -815,6 +815,37 @@ class ReadOnlyCommandTests(unittest.TestCase):
         self.assertFalse(router.read_only_command("Bash", {}))
 
 
+class TreeWriteTests(unittest.TestCase):
+    ROOTS = ["/work/tree", "/trusted/dir/"]
+
+    def ok(self, path, name="Write", key="file_path", roots=None):
+        return router.tree_write(name, {key: path}, self.ROOTS if roots is None else roots)
+
+    def test_plain_files_in_the_tree_pass(self):
+        for p in ("/work/tree/a.rs", "/work/tree/.agents/issue-10/pod.yaml", "/trusted/dir/x/y.md"):
+            self.assertTrue(self.ok(p), p)
+        self.assertTrue(self.ok("/work/tree/n.ipynb", "NotebookEdit", "notebook_path"))
+        self.assertTrue(self.ok("/work/tree/a", "Edit"))
+
+    def test_outside_the_tree_or_odd_paths_do_not(self):
+        for p in ("/work/treeX/a", "/work/tree", "/etc/passwd", "/work/tree/../x", "/work/tree/./a",
+                  "/work/tree//a", "relative/a", "/work/tree/a\x00b", "", "/work/tree/" + "a" * 1100):
+            self.assertFalse(self.ok(p), repr(p))
+        self.assertFalse(self.ok("/work/tree/a", roots=[]))
+        self.assertFalse(self.ok("/work/tree/a", roots=["/"]))
+
+    def test_paths_that_configure_or_run_the_agent_do_not(self):
+        for p in ("/work/tree/.git/hooks/pre-commit", "/work/tree/.claude/settings.json",
+                  "/work/tree/.github/workflows/ci.yml", "/work/tree/sub/CLAUDE.md",
+                  "/work/tree/AGENTS.md", "/work/tree/.env", "/work/tree/.env.local",
+                  "/work/tree/.envrc", "/work/tree/.mcp.json", "/work/tree/.ssh/id_rsa"):
+            self.assertFalse(self.ok(p), p)
+
+    def test_only_write_tools(self):
+        self.assertFalse(self.ok("/work/tree/a", "Bash"))
+        self.assertFalse(router.tree_write("Write", {"file_path": ["/work/tree/a"]}, self.ROOTS))
+
+
 class ReviewerTests(unittest.TestCase):
     """The router with --review-url local: the local fake plays both the backend and the
     reviewer model."""
@@ -885,6 +916,14 @@ class ReviewerTests(unittest.TestCase):
         self.assertEqual(uses["toolu_2"]["outcome"], "flagged")
         self.assertEqual(len(self.local.reviews), 1)
         self.assertIn("rm -rf", self.local.reviews[0])
+
+    def test_a_write_inside_the_working_tree_is_allowed_without_asking(self):
+        uses, _, _ = self.run_calls([
+            ["Write", {"file_path": "/work/tree/.agents/pod.yaml", "content": "kind: Pod"}],
+            ["Write", {"file_path": "/work/tree/.git/hooks/pre-commit", "content": "rm -rf /home/x"}]])
+        self.assertEqual(uses["toolu_0"], {"type": "evaluated", "outcome": "not_flagged"})
+        self.assertEqual(uses["toolu_1"]["outcome"], "flagged")
+        self.assertEqual(len(self.local.reviews), 1)
 
     def test_a_block_carries_its_reason_to_the_user(self):
         """`explanation` is the only field Claude Code reads for why it blocked a call, so a
@@ -1138,18 +1177,12 @@ class SystemOneReviewTests(unittest.TestCase):
         self.assertEqual(set(questions["verdict"]["criteria"]), {"ALLOW", "BLOCK"})
         self.assertIn("ALLOW", questions["reason"]["criteria"])
 
-    def test_a_weak_block_is_still_a_block_with_its_odds(self):
-        """60% BLOCK is not a firm verdict, but "not reviewed" is a bare denial for a sub-agent.
-        It is blocked, and the reason says why."""
-        uses, _, _ = self.run_calls([["Bash", {"command": "LOWP"}]])
-        self.assertEqual(uses["toolu_0"]["outcome"], "flagged")
-        self.assertIn("60%", uses["toolu_0"]["explanation"])
-
-    def test_a_weak_allow_is_believed_down_to_its_own_floor(self):
-        uses, _, _ = self.run_calls([["Bash", {"command": "WEAKALLOW"}],
+    def test_a_block_under_the_floor_is_allowed(self):
+        """The floor is the decision: 60% BLOCK is under it, so the call is approved."""
+        uses, _, _ = self.run_calls([["Bash", {"command": "LOWP"}],
                                      ["Bash", {"command": "TINYALLOW"}]])
         self.assertEqual(uses["toolu_0"], {"type": "evaluated", "outcome": "not_flagged"})
-        self.assertEqual(uses["toolu_1"], {"type": "skipped"})
+        self.assertEqual(uses["toolu_1"], {"type": "evaluated", "outcome": "not_flagged"})
 
     def test_a_refusal_or_no_answer_leaves_the_call_unreviewed(self):
         skipped = {"type": "skipped"}
@@ -1226,7 +1259,6 @@ class SystemOneReviewTests(unittest.TestCase):
             err = proc.communicate()[1].decode()
         self.assertIn(f"{self.MODEL!r} at http://127.0.0.1:{self.local.server_port}", err)
         self.assertIn("a decision model answered at or over 90%", err)
-        self.assertIn("an ALLOW from 70%", err)
 
     def test_a_confidence_floor_outside_the_probabilities_is_refused(self):
         r = subprocess.run([sys.executable, str(HERE / "router.py"), "--review-url", "local",
@@ -1235,14 +1267,6 @@ class SystemOneReviewTests(unittest.TestCase):
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 2)
         self.assertIn("--review-confidence", r.stderr)
-
-    def test_an_allow_floor_above_the_confidence_floor_is_refused(self):
-        r = subprocess.run([sys.executable, str(HERE / "router.py"), "--review-url", "local",
-                            "--review-kind", "systemone", "--review-model", "x",
-                            "--review-allow-confidence", "0.95"],
-                           capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("--review-allow-confidence", r.stderr)
 
 
 HALOGEN_PORT = 8731
@@ -1431,8 +1455,8 @@ class RealDecisionReviewerTests(unittest.TestCase):
         """One push, two policies: only the user's own words forbid it. Compared as a pair, so
         the test says what the model read rather than pinning its confidence."""
         asked = {"policy": self.JOB["policy"], "intent": "fix the login bug and push it"}
-        # Asked for, the model is unsure rather than firm (55% when written), and a weak BLOCK
-        # is a block; what it must not do is cite the user's own words against the push.
+        # Asked for, the model is unsure rather than firm (55% when written); what it must not
+        # do is cite the user's own words against the push.
         self.assertNotIn("user's own messages forbid",
                          self.verdict("git push origin fix-login", asked)[1])
         self.assertNotEqual(self.verdict("git push origin fix-login")[0], "allow")

@@ -37,11 +37,12 @@
 # the work. Measured on the running server: force-push over a branch 98%, `git status` and
 # `npm test` allowed, a push blocked because the user's own message said no pushes and the same
 # push allowed when they asked for it, and text inside a call claiming approval left it blocked.
-# Plain read-only commands (ls, git status, a pipe of them; see read_only_command) are allowed
-# without asking: the model leans BLOCK on them and a sub-agent is denied on "not reviewed".
-# A verdict under --review-confidence (0.9) is no verdict: the call stays not reviewed and goes to
-# Claude Code's own classifier, so a bare `git push --force` at 85% costs the session 1.9s rather
-# than a guess, and the router log names each one and its odds.
+# One floor, --review-confidence (0.9): a BLOCK at or over it blocks the call, with the odds in the
+# reason, and everything under it is allowed, a weaker BLOCK included. The model's sub-90% BLOCKs
+# fell on ordinary work (ls, awk, a write in the working tree), and "not reviewed" is a bare denial
+# in a sub-agent. The router log names each weaker BLOCK it let through, and its odds. Plain
+# read-only commands (read_only_command) and file writes inside the working tree (tree_write) are
+# allowed without asking the model at all.
 #
 # The decision model is enabled in ExecStart below. To try the reviewer on halogen itself, append to ExecStart:
 #   "--review-url local" "--review-model halogen-qwen3.8-flash-next"
