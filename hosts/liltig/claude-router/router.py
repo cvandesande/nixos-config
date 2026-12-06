@@ -253,8 +253,8 @@ class SystemOne:
     """Asks a decision model at a /v1/systemone endpoint about one tool call, see the constants
     above. Same contract as Reviewer -- (verdict, reason), a verdict of None leaves the call
     unreviewed -- reached another way: no text is exchanged, so nothing is parsed, and a verdict is
-    believed only when its probability reaches `confidence`. Below it there is no verdict, which
-    sends the call to Claude Code's own classifier instead of to this model's opinion. Selected by
+    believed as an ALLOW from `allow_confidence`, and as a firm BLOCK from `confidence`; a weaker
+    BLOCK is still a block, with its odds as the reason, and a weaker ALLOW is no verdict. Selected by
     --review-kind systemone."""
 
     QUESTIONS = {
@@ -278,9 +278,11 @@ class SystemOne:
         },
     }
 
-    def __init__(self, backend, model, key, timeout, confidence, context_tokens):
+    def __init__(self, backend, model, key, timeout, confidence, context_tokens,
+                 allow_confidence=None):
         self.backend, self.model, self.key = backend, model, key
         self.timeout, self.confidence = timeout, confidence
+        self.allow_confidence = confidence if allow_confidence is None else allow_confidence
         self.budget = context_tokens * SO_CHARS_PER_TOKEN - SO_ANSWER_ROOM
 
     def ask(self, state):
@@ -338,13 +340,62 @@ class SystemOne:
         if label not in (SO_ALLOW, SO_BLOCK):
             return None, f"the reviewer answered {label!r}"
         odds = (vote.get("probabilities") or {}).get(label) or 0.0
+        # The floors are not symmetric. A weak ALLOW is believed down to allow_confidence, since
+        # approving a probably fine call costs little; a weak BLOCK is never approved, and is
+        # blocked with the reason, because "not reviewed" is a denial with no reason wherever
+        # nobody can answer a prompt (a sub-agent).
+        if label == SO_ALLOW and odds >= self.allow_confidence:
+            return "allow", ""
+        if odds < self.confidence and label == SO_ALLOW:
+            return None, f"ALLOW at {odds:.0%}, under the allow floor"
         if odds < self.confidence:
-            return None, f"{label} at {odds:.0%}, under the confidence floor"
+            return "block", (f"the reviewer is unsure and leans BLOCK, at {odds:.0%}, "
+                             f"under its {self.confidence:.0%} floor")
         if label == SO_ALLOW:
             return "allow", ""
         why = answers.get("reason")
         rule = why.get("choice") if isinstance(why, dict) else ""
         return "block", f"{SO_REASONS.get(rule or '', SO_REASONS['other'])}, at {odds:.0%}"
+
+
+# Commands that only read, answered "allow" without asking the reviewer. A small decision model
+# leans BLOCK on a bare `ls` (51-70%, under --review-confidence), the call stays "skipped", and a
+# sub-agent has nobody to ask, so it is denied. Deliberately narrow: plain words only, so there is
+# no quoting, substitution, redirect, chaining or expansion to hide anything in, and a pipe only
+# between commands from this same list. Everything else still goes to the reviewer.
+READ_ONLY_COMMANDS = frozenset(("ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "date",
+                                "whoami", "which", "df", "du", "tree"))
+READ_ONLY_GIT = frozenset(("status", "log", "diff", "show", "rev-parse"))
+# Plain words and paths; no quotes, `$`, backticks, `;`, `&`, `<`, `>`, `*`, `?`, `~`, newlines.
+PLAIN_WORDS = re.compile(r"[A-Za-z0-9_./:=@%+,\- ]+")
+# Arguments that make an otherwise reading command write or run something.
+READ_ONLY_REFUSED = ("output", "exec", "ext-diff", "textconv", "pager", "editor")
+
+
+def read_only_command(name, tool_input):
+    """True when a Bash call is a plain read-only command or a pipe of them."""
+    command = tool_input.get("command") if name == "Bash" else None
+    if not isinstance(command, str) or not command.strip() or len(command) > 500:
+        return False
+    for stage in command.split("|"):
+        if not PLAIN_WORDS.fullmatch(stage):
+            return False
+        words = stage.split()
+        if words[:1] == ["rtk"]:  # the output-trimming hook's prefix
+            words = words[1:]
+        if not words:
+            return False
+        if words[0] == "git":
+            rest = words[1:]
+            if rest[:1] == ["-C"]:
+                rest = rest[2:]
+            if not rest or rest[0] not in READ_ONLY_GIT:
+                return False
+        elif words[0] not in READ_ONLY_COMMANDS:
+            return False
+        if any(bad in w.lower() for w in words[1:] for bad in READ_ONLY_REFUSED):
+            return False
+    return "||" not in command
 
 
 class ApproveAll:
@@ -453,7 +504,10 @@ class StreamReview:
             tool_input = json.loads("".join(call["parts"])) if call["parts"] else call["start"]
             if not isinstance(tool_input, dict):
                 raise ValueError("tool input is not an object")
-            verdict, reason = self.reviewer.verdict(self.job, call["name"], tool_input)
+            if read_only_command(call["name"], tool_input):
+                verdict, reason = "allow", "read-only command"
+            else:
+                verdict, reason = self.reviewer.verdict(self.job, call["name"], tool_input)
         except Exception as e:  # any failure leaves the call unreviewed
             verdict, reason = None, f"{type(e).__name__}: {e}"
         if verdict != "allow":
@@ -781,8 +835,14 @@ def main():
                         "refused on /v1/messages). Ignored by 'allow'")
     p.add_argument("--review-confidence", type=float, default=0.9, metavar="P",
                    help="with --review-kind systemone: the probability a verdict must reach to "
-                        "count as one, 0 < P <= 1. Under it the call is left not reviewed, which "
-                        "sends it to Claude Code's own classifier (default: 0.9)")
+                        "count as a firm one, 0 < P <= 1. A BLOCK under it is still answered "
+                        "flagged, with its odds as the reason; see --review-allow-confidence "
+                        "for ALLOW (default: 0.9)")
+    p.add_argument("--review-allow-confidence", type=float, default=0.7, metavar="P",
+                   help="with --review-kind systemone: the probability an ALLOW must reach to "
+                        "approve a call, 0 < P <= --review-confidence (default: 0.7). An ALLOW "
+                        "under it is left not reviewed. A BLOCK under --review-confidence is "
+                        "answered flagged, with its odds as the reason, not left not reviewed")
     p.add_argument("--review-context", type=int, default=SO_MAX_CONTEXT_TOKENS, metavar="TOKENS",
                    help="with --review-kind systemone: the reviewer model's context in tokens, "
                         "kept clear of rather than trusted to truncate -- a decision model refuses "
@@ -792,6 +852,9 @@ def main():
         p.error("--review-model is required with --review-url")
     if not 0 < cfg.review_confidence <= 1:
         p.error("--review-confidence must be greater than 0 and at most 1")
+    if not 0 < cfg.review_allow_confidence <= cfg.review_confidence:
+        p.error("--review-allow-confidence must be greater than 0 and at most "
+                "--review-confidence")
     if cfg.review_context < 512:
         p.error("--review-context is too small to hold a policy, a call and the questions")
     cfg.local_prefix = cfg.local_prefix or ["qwen"]
@@ -812,7 +875,8 @@ def main():
         where = cfg.local if cfg.review_url == "local" else backend(cfg.review_url)
         key = os.environ.get(cfg.review_key_env, "")
         cfg.reviewer = (SystemOne(where, cfg.review_model, key, cfg.review_timeout,
-                                  cfg.review_confidence, cfg.review_context)
+                                  cfg.review_confidence, cfg.review_context,
+                                  cfg.review_allow_confidence)
                         if cfg.review_kind == "systemone"
                         else Reviewer(where, cfg.review_model, key, cfg.review_timeout))
     host, _, port = cfg.listen.rpartition(":")
@@ -832,6 +896,7 @@ def main():
         mode = f"{cfg.reviewer.model!r} at {cfg.reviewer.backend.url}"
         if isinstance(cfg.reviewer, SystemOne):
             mode += (f", a decision model answered at or over {cfg.review_confidence:.0%}"
+                     f" (an ALLOW from {cfg.review_allow_confidence:.0%}, a weaker BLOCK is blocked)"
                      f", its context taken as {cfg.review_context} tokens")
     else:
         mode = "off, local tool calls are marked not reviewed"

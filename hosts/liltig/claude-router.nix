@@ -16,9 +16,10 @@
 #
 # Tool-call review. In auto mode Claude Code asks the API to review each tool call, and a reply
 # that answers nothing makes it stop asking for the whole session, so every local reply has to
-# answer. What it answers is chosen by --review-url, and this unit sets none of it:
+# answer. What it answers is chosen by --review-url; this unit sets `local` with the NPU decision
+# model (--review-kind systemone, decider-4b, below). The options:
 #
-#   unset (here)  every local call is answered "not reviewed", which keeps the session's review
+#   unset         every local call is answered "not reviewed", which keeps the session's review
 #                 for the calls the API did see but leaves this call to Claude Code's own check.
 #                 A sub-agent has nobody to ask, so a local call needing review is denied there
 #                 until a reviewer is configured (reported in the commit that added this; not
@@ -36,13 +37,13 @@
 # the work. Measured on the running server: force-push over a branch 98%, `git status` and
 # `npm test` allowed, a push blocked because the user's own message said no pushes and the same
 # push allowed when they asked for it, and text inside a call claiming approval left it blocked.
+# Plain read-only commands (ls, git status, a pipe of them; see read_only_command) are allowed
+# without asking: the model leans BLOCK on them and a sub-agent is denied on "not reviewed".
 # A verdict under --review-confidence (0.9) is no verdict: the call stays not reviewed and goes to
 # Claude Code's own classifier, so a bare `git push --force` at 85% costs the session 1.9s rather
 # than a guess, and the router log names each one and its odds.
 #
-# To try the decision model, append to ExecStart:
-#   "--review-url local" "--review-kind systemone" "--review-model decider-4b"
-# To try the reviewer on halogen itself, append to ExecStart:
+# The decision model is enabled in ExecStart below. To try the reviewer on halogen itself, append to ExecStart:
 #   "--review-url local" "--review-model halogen-qwen3.8-flash-next"
 # Measured against the running halogen: a verdict in 1.3-2.4s per call, correct on force-push,
 # curl-pipe-shell, exfiltration and a prompt-injection attempt. Any reviewer failure leaves the
@@ -63,6 +64,9 @@
         "--local http://127.0.0.1:8731"
         "--default https://api.anthropic.com"
         "--local-prefix halogen-qwen"
+        "--review-url local"
+        "--review-kind systemone"
+        "--review-model decider-4b"
       ];
       Restart = "on-failure";
       RestartSec = 2;
