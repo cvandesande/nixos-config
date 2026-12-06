@@ -1,7 +1,7 @@
 { lanIfaces }: # the interface allowlist configuration.nix builds for halogen and Open WebUI
 { lib, ... }:
 
-# halogen on liltig's NPU: the local Qwen inference server on :8731, rootless podman, started by
+# halogen on liltig: the local Qwen inference server on :8731, rootless podman, started by
 # llm-start. Open WebUI (openwebui.nix) fronts it, and pi's classifier calls it directly.
 #
 # Models. Flash plus four NPU models, all named in npuEnv below so llm-npu-fetch cannot drift:
@@ -28,6 +28,36 @@ let
   recordDir = "/home/cvandesande/.local/share/halogen-records";
 
   modelsDir = "/home/cvandesande/models/halogen-qwen3.8-flash-next";
+  qwen4Dir = "/home/cvandesande/models/halogen-qwen4-35b-a3b-ht4";
+
+  # One container definition, two model sets. The Qwen4 variant (llm-start-qwen4) borrows the
+  # NPU models from modelsDir, so the classifier, embedder and speech pair stay up.
+  halogenContainer = {
+    image = "ghcr.io/peonist-ai/halogen-flash-server:latest";
+    pull = "always";
+    autoStart = false;
+    podman.user = "cvandesande";
+    ports = [ "8731:8731" ]; # all addresses; the firewall rules below limit it to the LAN NIC
+    environment = npuEnv // {
+      HALOGEN_RECORD_DIR = "/records";
+      # results and args only: with no API key on this port, prompts and replies stay out.
+      HALOGEN_RECORD_TEXT = "results,args";
+      HALOGEN_TEMPERATURE = "1.0";
+      HALOGEN_TOP_P = "0.95";
+      HALOGEN_TOP_K = "20";
+      HALOGEN_FORK = "1";
+      HALOGEN_FORK_MAP = "claude-code";
+      HALOGEN_CACHE_BRANCHES = "3";
+      HALOGEN_KV8 = "1";
+    };
+    extraOptions = [
+      # No --seccomp option, so podman's default profile applies.
+      "--device=/dev/kfd"
+      "--device=/dev/dri"
+      "--device=/dev/accel/accel0" # the NPU
+      "--ipc=host" # ROCm needs it
+    ];
+  };
 in
 {
   # Both levels named, as with Open WebUI's dir: tmpfiles makes an unmentioned intermediate
@@ -39,12 +69,7 @@ in
 
   virtualisation.oci-containers = {
     backend = "podman";
-    containers.halogen = {
-      image = "ghcr.io/peonist-ai/halogen-flash-server:latest";
-      pull = "always";
-      autoStart = false;
-      podman.user = "cvandesande";
-      ports = [ "8731:8731" ]; # all addresses; the firewall rules below limit it to the LAN NIC
+    containers.halogen = halogenContainer // {
       volumes = [
         "${modelsDir}:/models:ro"
         # Nested over that mount, writable where /models is not: halogen writes its .hnpw and
@@ -53,27 +78,23 @@ in
         "${modelsDir}/npu:/models/npu"
         "${recordDir}:/records"
       ];
-      environment = npuEnv // {
-        HALOGEN_RECORD_DIR = "/records";
-        # results and args only: with no API key on this port, prompts and replies stay out.
-        HALOGEN_RECORD_TEXT = "results,args";
-        HALOGEN_TEMPERATURE = "1.0";
-        HALOGEN_TOP_P = "0.95";
-        HALOGEN_TOP_K = "20";
-        HALOGEN_FORK = "1";
-        HALOGEN_FORK_MAP = "claude-code";
-        HALOGEN_CACHE_BRANCHES = "3";
-        HALOGEN_KV8 = "1";
+      environment = halogenContainer.environment // {
         HALOGEN_KV_POOL_POSITIONS = "925184";
         # loads the 857 MB vision tower beside the checkpoint; unset, an image is a 400
         HALOGEN_VISION_TOWER = "1";
+        # ht43 experiment: the smaller checkpoint, ~8 GiB less resident than v2 and faster
+        # deep prefill on 0.22.x. v2 stays beside it; remove this line to fall back.
+        HALOGEN_CHECKPOINT = "/models/qwen38-flash-next-ht43.hgn";
       };
-      extraOptions = [
-        # No --seccomp option, so podman's default profile applies.
-        "--device=/dev/kfd"
-        "--device=/dev/dri"
-        "--device=/dev/accel/accel0" # the NPU
-        "--ipc=host" # ROCm needs it
+    };
+
+    # Qwen4-35B-A3B on the same port; llm-start-qwen4. The KV pool size above was tuned for
+    # Flash, so it is left at the server's default here.
+    containers.halogen-qwen4 = halogenContainer // {
+      volumes = [
+        "${qwen4Dir}:/models:ro"
+        "${modelsDir}/npu:/models/npu"
+        "${recordDir}:/records"
       ];
     };
   };
@@ -81,6 +102,11 @@ in
   # Inherited by the container: --ulimit memlock would be re-applied by podman exec from an
   # 8 MB-capped shell, which fails with crun EPERM.
   systemd.services.podman-halogen.serviceConfig.LimitMEMLOCK = "infinity";
+  systemd.services.podman-halogen-qwen4.serviceConfig.LimitMEMLOCK = "infinity";
+
+  # Both want :8731 and the same memory, so starting either stops the other.
+  systemd.services.podman-halogen.conflicts = [ "podman-halogen-qwen4.service" ];
+  systemd.services.podman-halogen-qwen4.conflicts = [ "podman-halogen.service" ];
 
   # Rootless pasta binds :8731 as an ordinary host socket, so INPUT gates it, v4 and v6 -- no
   # DOCKER-USER hook to maintain.
@@ -90,8 +116,9 @@ in
 
   environment.shellAliases = {
     llm-start = "systemctl start podman-halogen";
-    llm-stop = "systemctl stop podman-halogen";
-    llm-status = "systemctl is-active podman-halogen";
+    llm-start-qwen4 = "systemctl start podman-halogen-qwen4";
+    llm-stop = "systemctl stop podman-halogen podman-halogen-qwen4";
+    llm-status = "systemctl is-active podman-halogen podman-halogen-qwen4";
     llm-update = "podman pull ghcr.io/peonist-ai/halogen-flash-server:latest";
     # needs a writable /models mount and llm-stop first; Ctrl-C once the files land
     llm-npu-fetch = "podman run --rm -v ${modelsDir}:/models -e HALOGEN_DOWNLOAD=peonist-ai/halogen-qwen3.8-flash-next ${npuEnvArgs} --device=/dev/kfd --device=/dev/dri --device=/dev/accel/accel0 --ipc=host ghcr.io/peonist-ai/halogen-flash-server:latest";

@@ -51,10 +51,6 @@
       yubikey-manager
       yubikey-personalization
     ];
-
-    sessionVariables = {
-      SSH_ASKPASS_REQUIRE = "force";
-    };
   };
 
   programs = {
