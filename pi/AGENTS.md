@@ -7,6 +7,15 @@ complete: a clipped result ends with `[+N hidden: rtk recall <hash>]` ->
 `rtk recall <hash> --full` before acting on the listing, deletions included.
 Blame rtk only when its name is in the error; `env RTK_DISABLED=1 <cmd>`.
 
+## Ship the minimum diff
+
+Do exactly what was asked, nothing adjacent. When the request is a two-line
+change, the deliverable is those two lines: no unrequested scripts, helper
+files, checks, config comments, or "while I was in there" edits. Extras go in
+one sentence as an offer, not as work already done — a diff the user has to
+prune is a diff they end up arguing about. Prefer a paste-able one-liner over a
+committed script, and name the extra step instead of performing it.
+
 ## Evidence beats recall
 
 Verify what the answer depends on, with a tool: read the file, run the command,

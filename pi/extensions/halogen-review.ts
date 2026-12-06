@@ -91,11 +91,23 @@ function textOf(content: string | (TextContent | ImageContent)[]): string {
 	return parts.join("\n");
 }
 
+/**
+ * This gate's own notices, quoted back by the human or by the model. They are not user intent, and
+ * reviewing them reads as the user asking for the rule they name: one block notice poisoned every
+ * later call of its session into blocking. Everything from the first notice on is tool text.
+ */
+const NOTICE = /^\s*(\[halogen-review\]|Warning: \S+ blocked:)/m;
+
+function withoutNotices(text: string): string {
+	const at = text.search(NOTICE);
+	return at === -1 ? text : text.slice(0, at);
+}
+
 /** The user's own words: the last thing they wrote, and nothing the tools handed back. */
 function lastUserText(ctx: ExtensionContext): string {
 	for (const entry of ctx.sessionManager.getEntries().toReversed()) {
 		if (entry.type !== "message" || entry.message.role !== "user") continue;
-		const text = textOf(entry.message.content).trim();
+		const text = withoutNotices(textOf(entry.message.content)).trim();
 		if (text) return text;
 	}
 	return "";
