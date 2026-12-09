@@ -253,7 +253,6 @@ in
 
     sane = {
       enable = true;
-      extraBackends = [ pkgs.sane-airscan ];
       brscan5 = {
         enable = true;
         netDevices.dcp-l3560cdw = {
