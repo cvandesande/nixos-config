@@ -77,7 +77,7 @@
         onCalendar = "daily";
         settings = {
           timestamp_format = "long";
-          snapshot_preserve = "7d";
+          snapshot_preserve = "2d";
           snapshot_preserve_min = "latest";
 
           # btrbk requires a subvolume entry; /.snapshots is @snapshots from luks-btrfs.nix.
