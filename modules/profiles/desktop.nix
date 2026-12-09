@@ -146,6 +146,21 @@ in
   services = {
     fwupd.enable = true;
 
+    avahi = {
+      enable = true;
+      openFirewall = true;
+      nssmdns4 = true;
+    };
+
+    printing = {
+      enable = true;
+      startWhenNeeded = false;
+      browsed.enable = true;
+      browsedConf = ''
+        CreateIPPPrinterQueues Driverless
+      '';
+    };
+
     displayManager = {
       plasma-login-manager.enable = true;
 
