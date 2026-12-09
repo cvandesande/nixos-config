@@ -11,7 +11,6 @@
     systemPackages = with pkgs; [
       # Desktop applications
       chromium
-      epsonscan2
       gajim
       pkgsUnstable.keepassxc
       pkgsUnstable.nextcloud-client

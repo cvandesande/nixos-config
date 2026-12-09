@@ -2,6 +2,8 @@
 # names is the allow-list (also used for pkgsUnstable); devTools adds packer and rtk; desktop adds the graphical apps on top of devTools.
 let
   names = [
+    "brscan5"
+    "brscan5-etc-files"
     "discord"
     "discord-unwrapped"
     "google-chrome"

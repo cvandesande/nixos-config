@@ -253,7 +253,14 @@ in
 
     sane = {
       enable = true;
-      extraBackends = [ pkgs.epsonscan2 ];
+      extraBackends = [ pkgs.sane-airscan ];
+      brscan5 = {
+        enable = true;
+        netDevices.dcp-l3560cdw = {
+          model = "DCP-L3560CDW";
+          ip = "192.168.14.3";
+        };
+      };
     };
   };
 
