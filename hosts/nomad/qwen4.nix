@@ -106,7 +106,8 @@ in
         "-fa" "on"
         "--cache-type-k" "q8_0"
         "--cache-type-v" "q8_0"
-        "--host" "0.0.0.0" # loopback safety comes from the published port, as in strata.nix
+        "--host" "0.0.0.0" # binds every interface in the container; the published port above is
+        # what keeps it loopback-only, so this flag is not the boundary and must not become one
         "--port" "8080"
         "--temp" "1.0"
         "--top-p" "0.95"
