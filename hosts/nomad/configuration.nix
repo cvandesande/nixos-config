@@ -10,6 +10,7 @@
   imports = [
     inputs.nixos-hardware.nixosModules.framework-intel-core-ultra-series3
     ../../modules/roles/workstation.nix
+    ./qwen4.nix # the Arc B390 llama.cpp server behind llm-start
     # by-path (PCI slot), not by-id: by-id is the drive's serial and this repo is public. Disko
     # is the only consumer -- re-run it after moving a drive.
     (import ../../modules/storage/luks-btrfs.nix {
