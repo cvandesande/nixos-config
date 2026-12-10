@@ -10,6 +10,10 @@
  *
  * Reviews bash, powershell, edit and write. Reads and every other tool are left alone.
  *
+ * The decider exists only on liltig's NPU. When the session runs a model served on this machine
+ * (a loopback baseUrl -- nomad's llama.cpp), the gate stays idle: no call towards liltig, no
+ * error, however far the laptop is from home.
+ *
  *   HALOGEN_REVIEW=0       off                _MODEL / _PROVIDER   the classifier
  *   _CONFIDENCE 0.95       floor             _ASK=1               confirm when unsure
  *   _TOOLS a,b             extra tools       _DEBUG=1             verdicts on stderr
@@ -113,6 +117,18 @@ function lastUserText(ctx: ExtensionContext): string {
 	return "";
 }
 
+/** Loopback baseUrl: a model served on this machine, not the NPU across the LAN. */
+function isLocalModel(model: { baseUrl?: string } | undefined): boolean {
+	if (!model?.baseUrl) return false;
+	let host: string;
+	try {
+		host = new URL(model.baseUrl).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	} catch {
+		return false;
+	}
+	return host === "localhost" || host === "127.0.0.1" || host === "::1";
+}
+
 function envFloat(name: string, fallback: number): number {
 	const raw = process.env[name];
 	if (raw === undefined || raw === "") return fallback;
@@ -141,6 +157,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_call", async (event, ctx) => {
 		if ((process.env.HALOGEN_REVIEW ?? "1") === "0") return;
 		if (!reviewed.has(event.toolName)) return;
+		if (isLocalModel(ctx.model)) {
+			// No local decider and liltig may be off the LAN: not attempting is the honest behaviour.
+			debug(`${event.toolName} skipped: session model ${ctx.model?.id} is served locally`);
+			return;
+		}
 
 		const model = ctx.modelRegistry.getModelOfType("classifier", provider, modelId);
 		if (!model) {

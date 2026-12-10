@@ -94,7 +94,9 @@ The shareable part of Pi's user config is tracked in `pi/` and symlinked into
   Reviews each `bash`/`edit`/`write` call with that same decider model before it
   runs, and blocks what it is certain about. `HALOGEN_REVIEW=0` turns it off;
   `HALOGEN_REVIEW_DEBUG=1` logs every verdict. See the header of the file for what
-  it measures well and what it does not.
+  it measures well and what it does not. When the session's model is served on the
+  machine itself (a loopback `baseUrl`, e.g. qwen4 on nomad's llama.cpp) the gate
+  stays idle — no attempt at liltig, however far the laptop is from home.
 
 `models.json` is tracked, so it must never carry a real key. Pi keeps real
 credentials in the untracked `auth.json`, and the `apiKey` fields here are
