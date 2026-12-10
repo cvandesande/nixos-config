@@ -81,7 +81,8 @@ The shareable part of Pi's user config is tracked in `pi/` and symlinked into
   itself: `lastChangelogVersion` and `extensionChangelogVersions` move on their
   own, so expect churn in `git diff`.
 - `pi/models.json` → `~/.pi/agent/models.json`. halogen on `liltig:8731`
-  (reachable from any LAN host). All `apiKey` fields are dummies — see below.
+  (reachable from any LAN host) and qwen4 on `127.0.0.1:8732` (nomad only, see
+  below). All `apiKey` fields are dummies — see below.
 - `pi/AGENTS.md` → `~/.pi/agent/AGENTS.md`. Instructions Pi loads in every
   project. One section so far: `rtk` condenses some bash output, so a short
   result is recovered with `rtk recall` rather than by trusting it. Its own
@@ -104,6 +105,22 @@ repository — read `git diff` before committing.
 One shared file also means a per-host mismatch: with `defaultProvider: "halogen"`,
 a host that cannot reach liltig has a dead default model until another is chosen
 with `/model`.
+
+`qwen4` is the llama.cpp server on nomad's Arc B390 (`hosts/nomad/qwen4.nix`).
+It is deliberately loopback-only — no key on that port — so on every
+other host it is a model that cannot answer, same as halogen's inverse. It is not
+started at boot: `llm-start` first, then `/model` (or
+`pi --model qwen4/qwen4-35b-a3b:xhigh`) and the loader takes ~40 s. Two numbers in
+two files have to agree: `-c` in `qwen4.nix` and `contextWindow` for qwen4 in
+`models.json`. pi's own opening prompt measured 16,963 tokens with the default
+tool set, so a small `-c` is not a slow model but a `400 exceed_context_size_error`
+on every turn; the reasoning in that file's sizing note explains why 256k is the
+number. Thinking is not a flag llama.cpp understands — Qwen4's own chat template
+is what reads it — so `compat.chatTemplateKwargs` sends the template's
+`enable_thinking` and `reasoning_effort`, and `thinkingLevelMap` translates pi's
+levels into the four the template accepts (`off`, `low`, `high`, `xhigh`); a level
+name the template has never heard of is a `500` from inside the template, not a
+fallback.
 
 Symlinks into this working tree rather than `PI_CODING_AGENT_DIR` aimed at
 `/nix/store`: Pi writes into its agent directory (in-place `writeFileSync` on
