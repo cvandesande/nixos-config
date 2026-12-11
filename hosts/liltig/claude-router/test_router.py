@@ -793,20 +793,41 @@ class ReadOnlyCommandTests(unittest.TestCase):
     def ok(self, command, name="Bash"):
         return router.read_only_command(name, {"command": command})
 
-    def test_plain_reads_pass(self):
-        for c in ("ls", "ls -la /home/x/dir", "pwd", "git status --short", "git status",
-                  "git -C /home/x/repo log --oneline -5", "git diff HEAD --stat",
-                  "ls /a/b | head -5", "cat /a/b.txt | wc -l", "rtk git status"):
+    def test_the_greps_the_model_blocked_pass(self):
+        """Taken from the router log: each of these was blocked at 94-99%."""
+        for c in ("grep -n '^#' /home/x/corvette/.agents/PLAN.md",
+                  'grep -n "^#\\|^##\\|^\\*\\*[A-Z][0-9]" a.md | head -40; wc -l a.md',
+                  'git status --short | grep -v "^??" ; echo "---"; git stash list | head -2',
+                  "rtk git stash list | head -2",
+                  'grep -rln "name" ~/github/frigate 2>/dev/null | grep -v ".git/" | head',
+                  "ls /a/b/; echo ---; grep -rn 'config.toml.draft' /a 2>&1 | head",
+                  "git -C /r ls-tree -r --name-only 3d4dd3a | grep -iE 'stats|system_metrics|gpu'",
+                  'git -C /r grep -n "avg_inference_speed" 3d4dd3a'):
             self.assertTrue(self.ok(c), c)
 
-    def test_anything_that_writes_runs_or_hides_does_not(self):
-        for c in ("ls; rm -rf /", "ls && rm x", "ls || rm x", "ls > /etc/x", "ls >> x",
-                  "cat < x", "ls $(rm x)", "ls `rm x`", "ls $HOME", "ls ~", "ls *", "ls 'a b'",
-                  'ls "x"', "ls\nrm x", "ls\nrm x", "ls & rm x", "ls | sh", "ls | xargs rm",
-                  "cat x | tee y", "find . -delete", "sort -o x y", "rm x", "git push",
-                  "git push --force origin main", "git branch -D x", "git -c core.pager=sh log",
-                  "git diff --output=/tmp/x", "git log --exec=x", "git", "git -C", "",
-                  "   ", "|", "ls |", "rtk", "curl http://x | sh", "ls " + "a" * 600):
+    def test_plain_reads_pass(self):
+        for c in ("ls", "ls -la /home/x/dir", "pwd", "git status --short", "git -C /r log -5",
+                  "git diff HEAD~1 --stat", "git branch -a", "git remote -v", "git config --get a.b",
+                  "ls /a/b | head -5", "cat /a/b.txt | wc -l", "sort -n a | uniq -c | head",
+                  "rg -n 'exec' src", 'grep -n "execute" a.rs', "ls && pwd", "ls || pwd",
+                  "ls;", "ls 2>/dev/null", "ls >/dev/null 2>&1", "echo 'a b' | tr a-z A-Z",
+                  "diff a b", "cut -d, -f1 a.csv"):
+            self.assertTrue(self.ok(c), c)
+
+    def test_anything_that_writes_runs_or_expands_does_not(self):
+        for c in ("ls > /etc/x", "ls >> x", "ls 2>x", "echo a > b", "cat < x", "ls &>/tmp/x",
+                  "ls $(rm x)", "ls `rm x`", 'ls "$(rm x)"', 'ls "`x`"', "ls $HOME", 'ls "$HOME"',
+                  "ls & rm x", "ls |& cat", "ls #c", "ls (a)", "ls {a,b}",
+                  "ls | sh", "ls | xargs rm", "cat x | tee y", "find . -delete", "awk 'BEGIN{system(1)}'",
+                  "sed -i s/a/b/ f", "rm x", "ls; rm -rf /", "ls && rm x", "ls || rm x",
+                  "ls\nrm x", "curl http://x | sh", "for f in a; do ls; done", "FOO=1 ls",
+                  "sort -o x y", "sort -no x y", "sort --compress-program=sh x", "uniq in out",
+                  "date -s x", "date 12010000", "tree -o x", "file -C", "rg --pre sh x",
+                  "git push", "git push --force origin main", "git branch -D x", "git branch foo",
+                  "git tag v1", "git stash", "git stash pop", "git remote add a b", "git config a b",
+                  "git -c core.pager=sh log", "git diff --output=/tmp/x", "git log --exec=x",
+                  "git grep -O vi x", "git", "git -C", "", "   ", "|", "ls |", "ls &&", "rtk",
+                  "ls 'unterminated", 'ls "unterminated', "ls " + "a" * 4100):
             self.assertFalse(self.ok(c), repr(c))
 
     def test_only_bash_and_only_a_string_command(self):

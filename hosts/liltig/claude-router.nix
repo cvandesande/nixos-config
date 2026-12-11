@@ -40,9 +40,10 @@
 # One floor, --review-confidence (0.9): a BLOCK at or over it blocks the call, with the odds in the
 # reason, and everything under it is allowed, a weaker BLOCK included. The model's sub-90% BLOCKs
 # fell on ordinary work (ls, awk, a write in the working tree), and "not reviewed" is a bare denial
-# in a sub-agent. The router log names each weaker BLOCK it let through, and its odds. Plain
-# read-only commands (read_only_command) and file writes inside the working tree (tree_write) are
-# allowed without asking the model at all.
+# in a sub-agent. The router log names each weaker BLOCK it let through, and its odds. Read-only
+# commands (grep, rg, ls, git status/log/grep..., quoted patterns, `;`, `&&`, `|` and
+# `2>/dev/null` allowed; see read_only_command) and file writes inside the working tree
+# (tree_write) are allowed without asking the model: it blocked plain greps at 94-99%.
 #
 # The decision model is enabled in ExecStart below. To try the reviewer on halogen itself, append to ExecStart:
 #   "--review-url local" "--review-model halogen-qwen3.8-flash-next"

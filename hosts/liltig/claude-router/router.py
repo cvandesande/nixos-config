@@ -352,44 +352,170 @@ class SystemOne:
         return "block", f"{SO_REASONS.get(rule or '', SO_REASONS['other'])}, at {odds:.0%}"
 
 
-# Commands that only read, answered "allow" without asking the reviewer. A small decision model
-# leans BLOCK on a bare `ls` (51-70%, under --review-confidence), the call stays "skipped", and a
-# sub-agent has nobody to ask, so it is denied. Deliberately narrow: plain words only, so there is
-# no quoting, substitution, redirect, chaining or expansion to hide anything in, and a pipe only
-# between commands from this same list. Everything else still goes to the reviewer.
-READ_ONLY_COMMANDS = frozenset(("ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "date",
-                                "whoami", "which", "df", "du", "tree"))
-READ_ONLY_GIT = frozenset(("status", "log", "diff", "show", "rev-parse"))
-# Plain words and paths; no quotes, `$`, backticks, `;`, `&`, `<`, `>`, `*`, `?`, `~`, newlines.
-PLAIN_WORDS = re.compile(r"[A-Za-z0-9_./:=@%+,\- ]+")
-# Arguments that make an otherwise reading command write or run something.
-READ_ONLY_REFUSED = ("output", "exec", "ext-diff", "textconv", "pager", "editor")
+# Commands that only read, answered "allow" without asking the reviewer. The decision model fires
+# on plain greps and ls at 94-99% with reasons that have nothing to do with the call ("does what
+# the user's own messages forbid" for `grep -n '^#' PLAN.md`), and a block is a denial a sub-agent
+# cannot get past. So a command made only of read-only programs is allowed here, parsed by
+# shell_stages(): quotes are read, but a substitution, variable, subshell, background job or a
+# redirect to anywhere but /dev/null rejects the whole command. `;`, `&&`, `||` and `|` may join
+# stages, and every stage must pass. Anything else still goes to the reviewer.
+READ_ONLY_COMMANDS = frozenset((
+    "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "date", "whoami", "which", "df",
+    "du", "tree", "grep", "egrep", "fgrep", "rg", "sort", "uniq", "cut", "tr", "echo", "true",
+    "basename", "dirname", "realpath", "readlink", "diff"))
+READ_ONLY_GIT = frozenset(("status", "log", "diff", "show", "rev-parse", "ls-tree", "ls-files",
+                           "blame", "shortlog", "describe", "cat-file", "rev-list", "grep",
+                           "name-rev", "merge-base"))
+GIT_LIST_FLAGS = frozenset(("-a", "-r", "-v", "-vv", "--list", "-l", "--show-current"))
+# Options that make a reading program write or run something. Checked on words that start with
+# `-` only, so a search pattern that merely contains "exec" is not refused.
+READ_ONLY_REFUSED = ("output", "exec", "ext-diff", "textconv", "pager", "editor", "open-files",
+                     "compress-program", "pre", "hostname-bin")
+REDIRECT_DUP = re.compile(r">&[12](?![\w])")
+REDIRECT_OP = re.compile(r"&>>?|>>?")
+
+
+def shell_stages(command):
+    """The stages of a command as lists of words (quotes removed), or None when it uses anything
+    beyond words, quotes, `;`, `&&`, `||`, `|` and a redirect to /dev/null."""
+    stages, words, cur, i, n = [], [], None, 0, len(command)
+    want_null = False  # a redirect was read; its target must be /dev/null
+    dangling = False  # the command ends on `|`, `&&` or `||`
+
+    def end_word():
+        nonlocal cur, want_null
+        if cur is not None:
+            if want_null:
+                if cur != "/dev/null":
+                    return False
+                want_null = False
+            else:
+                words.append(cur)
+            cur = None
+        return True
+
+    def end_stage(pipe):
+        nonlocal words
+        if not end_word() or (pipe and not words):
+            return False
+        if words:
+            stages.append(words)
+        words = []
+        return True
+
+    while i < n:
+        c = command[i]
+        if c not in " \t":
+            dangling = False
+        if c == "'":
+            j = command.find("'", i + 1)
+            if j < 0:
+                return None
+            cur = (cur or "") + command[i + 1:j]
+            i = j + 1
+        elif c == '"':
+            i, buf = i + 1, []
+            while i < n and command[i] != '"':
+                d, nxt = command[i], command[i + 1:i + 2]
+                if d == "`" or (d == "$" and nxt != '"') \
+                        or (d == "\\" and nxt in ("$", "`", "\n", "")):
+                    return None
+                if d == "\\" and nxt in ('"', "\\"):
+                    d, i = nxt, i + 1
+                buf.append(d)
+                i += 1
+            if i >= n:
+                return None
+            cur = (cur or "") + "".join(buf)
+            i += 1
+        elif c == "\\":
+            nxt = command[i + 1:i + 2]
+            if nxt in ("", "\n"):
+                return None
+            cur = (cur or "") + nxt
+            i += 2
+        elif c in " \t":
+            if not end_word():
+                return None
+            i += 1
+        elif c in "\n;":
+            if not end_stage(False):
+                return None
+            i += 1
+        elif command.startswith(("&&", "||"), i):
+            if not end_stage(True):
+                return None
+            dangling, i = True, i + 2
+        elif c == "|":
+            if command[i + 1:i + 2] == "&" or not end_stage(True):
+                return None
+            dangling, i = True, i + 1
+        elif c in "<>&":
+            if c == "<":
+                return None
+            if cur in ("1", "2"):
+                cur = None  # the fd of `2>/dev/null`
+            elif not end_word():
+                return None
+            dup, op = REDIRECT_DUP.match(command, i), REDIRECT_OP.match(command, i)
+            if dup:
+                i = dup.end()
+            elif op:
+                want_null, i = True, op.end()
+            else:
+                return None
+        elif c in "$`(){}#":
+            return None
+        else:
+            cur = (cur or "") + c
+            i += 1
+    if not end_stage(False) or want_null or dangling:
+        return None
+    return stages or None
+
+
+def _read_only_stage(words):
+    if words[:1] == ["rtk"]:  # the output-trimming hook's prefix
+        words = words[1:]
+    if not words:
+        return False
+    cmd, args = words[0], words[1:]
+    flags = [w for w in args if w.startswith("-")]
+    if cmd == "git":
+        while args[:1] in (["--no-pager"], ["--no-optional-locks"]) or \
+                (args[:1] == ["-C"] and len(args) > 1):
+            args = args[2:] if args[0] == "-C" else args[1:]
+        sub, rest = (args[0], args[1:]) if args else ("", [])
+        flags = [w for w in rest if w.startswith("-")]
+        ok = (sub in READ_ONLY_GIT
+              or (sub == "stash" and rest[:1] in (["list"], ["show"]))
+              or (sub in ("branch", "tag") and all(w in GIT_LIST_FLAGS for w in rest))
+              or (sub == "remote" and rest in ([], ["-v"]))
+              or (sub == "config" and rest[:1] in (["--get"], ["--get-all"], ["--list"], ["-l"])))
+        if sub == "grep" and any(w.startswith("-O") for w in flags):
+            return False
+    else:
+        ok = cmd in READ_ONLY_COMMANDS
+        positional = [w for w in args if not w.startswith("-")]
+        if cmd == "sort" and any(re.match(r"-[^-]*o", w) for w in flags):
+            ok = False
+        if cmd == "uniq" and len([w for w in positional if not w.isdigit()]) > 1:
+            ok = False  # `uniq in out` writes out
+        if cmd == "date" and (any(w.startswith("-s") for w in flags)
+                              or any(not w.startswith("+") for w in positional)):
+            ok = False
+        if cmd in ("tree", "file") and any(w in ("-o", "-C") or w.startswith("-o") for w in flags):
+            ok = False
+    return ok and not any(bad in w.lower() for w in flags for bad in READ_ONLY_REFUSED)
 
 
 def read_only_command(name, tool_input):
-    """True when a Bash call is a plain read-only command or a pipe of them."""
+    """True when a Bash call is made only of read-only commands, see above."""
     command = tool_input.get("command") if name == "Bash" else None
-    if not isinstance(command, str) or not command.strip() or len(command) > 500:
+    if not isinstance(command, str) or not command.strip() or len(command) > 4000:
         return False
-    for stage in command.split("|"):
-        if not PLAIN_WORDS.fullmatch(stage):
-            return False
-        words = stage.split()
-        if words[:1] == ["rtk"]:  # the output-trimming hook's prefix
-            words = words[1:]
-        if not words:
-            return False
-        if words[0] == "git":
-            rest = words[1:]
-            if rest[:1] == ["-C"]:
-                rest = rest[2:]
-            if not rest or rest[0] not in READ_ONLY_GIT:
-                return False
-        elif words[0] not in READ_ONLY_COMMANDS:
-            return False
-        if any(bad in w.lower() for w in words[1:] for bad in READ_ONLY_REFUSED):
-            return False
-    return "||" not in command
+    stages = shell_stages(command)
+    return bool(stages) and all(_read_only_stage(w) for w in stages)
 
 
 # A file the agent writes inside the session's own working tree is ordinary work, and the model
