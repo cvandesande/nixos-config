@@ -12,6 +12,7 @@ let
     "rtk"
     "steam"
     "steam-unwrapped"
+    "windows11-fonts"
     "zoom"
   ];
 in

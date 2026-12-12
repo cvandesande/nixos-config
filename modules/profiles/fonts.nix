@@ -3,9 +3,10 @@
 # there. nixpkgs FreeType already ships with the bytecode interpreter enabled,
 # so it only needs to be switched on per-font here.
 #
-# Segoe UI itself is not in nixpkgs any more (the Microsoft font packages were
-# removed over EULA concerns), so Inter stands in for UI text and is aliased to
-# sans-serif below.
+# Segoe UI itself is not in nixpkgs (the Microsoft font packages were removed
+# over EULA concerns); pkgs/windows11-fonts vendors it from Microsoft's own
+# evaluation ISO (unfree, allow-listed in profiles/unfree.nix). Inter stays
+# aliased to sans-serif below as the free UI-font default.
 #
 # This file is the only rendering knob: Plasma 6's Fonts KCM reads and writes
 # fontconfig files too (kcms/fonts/kxftconfig.cpp parses the global config and
@@ -22,6 +23,8 @@
     packages = with pkgs; [
       inter     # closest free match to Segoe UI at UI sizes
       carlito   # metric-compatible with Calibri, for foreign documents
+      # the real Segoe UI, Calibri, Consolas et al. from Microsoft's eval ISO
+      (callPackage ../../pkgs/windows11-fonts/package.nix {})
     ];
 
     fontconfig = {
