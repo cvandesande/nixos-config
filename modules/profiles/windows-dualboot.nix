@@ -6,7 +6,7 @@
 # auto-discovers .efi files on its own ESP, hence the explicit `volume` for
 # the firmware's first ESP.
 
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 
 let
   # PARTUUID of the Windows ESP (partition 1); read it with blkid after the
@@ -25,8 +25,9 @@ in
   boot = {
     # timeout 0 in secure-boot-luks.nix hides the menu; dual boot needs it
     # visible, but short -- Windows is the default entry, so any unattended
-    # boot lands in Windows after the timeout.
-    loader.timeout = 5;
+    # boot lands in Windows after the timeout. secure-boot-luks sets the
+    # plain value, so overriding it takes mkForce.
+    loader.timeout = lib.mkForce 5;
 
     # loader.conf lines, which the keyValue settings format does support;
     # overrides the "nixos-*" default.
