@@ -49,14 +49,26 @@
           </match>
 
           <!-- exception: the desktop UI stack gets GDI-style gridfitting,
-               which is what makes Segoe UI look crisp on Windows -->
+               which is what makes Segoe UI look crisp on Windows.
+               one <test> per family: multi-value tests are unsupported
+               at target="font" (fontconfig warns and ignores them) -->
           <match target="font">
-            <test name="family">
-              <string>Segoe UI</string>
-              <string>Segoe UI Variable Text</string>
-              <string>Segoe UI Variable Display</string>
-              <string>Segoe UI Variable Small</string>
-            </test>
+            <test name="family"><string>Segoe UI</string></test>
+            <edit name="autohint" mode="assign"><bool>false</bool></edit>
+            <edit name="hintstyle" mode="assign"><const>hintmedium</const></edit>
+          </match>
+          <match target="font">
+            <test name="family"><string>Segoe UI Variable Text</string></test>
+            <edit name="autohint" mode="assign"><bool>false</bool></edit>
+            <edit name="hintstyle" mode="assign"><const>hintmedium</const></edit>
+          </match>
+          <match target="font">
+            <test name="family"><string>Segoe UI Variable Display</string></test>
+            <edit name="autohint" mode="assign"><bool>false</bool></edit>
+            <edit name="hintstyle" mode="assign"><const>hintmedium</const></edit>
+          </match>
+          <match target="font">
+            <test name="family"><string>Segoe UI Variable Small</string></test>
             <edit name="autohint" mode="assign"><bool>false</bool></edit>
             <edit name="hintstyle" mode="assign"><const>hintmedium</const></edit>
           </match>
