@@ -1,4 +1,4 @@
-{ lib, pkgs, ... }:
+{ lib, ... }:
 
 {
   boot = {
@@ -35,13 +35,6 @@
     ];
   };
 
-  # Workaround: re-probe the mapper device so it exists before the swap unit starts.
-  systemd.services.mkswap-dev-disk-byx2dpartlabel-diskx2dmainx2dswap.serviceConfig.ExecStartPost =
-    let
-      mapperDevice = "/dev/mapper/dev-disk-byx2dpartlabel-diskx2dmainx2dswap";
-    in
-    [
-      "${pkgs.systemd}/bin/udevadm trigger --action=change ${mapperDevice}"
-      "${pkgs.systemd}/bin/udevadm settle --timeout=10"
-    ];
+  # Workaround lives in storage/storage.nix: its unit name follows the
+  # device path disko references swap by, which depends on the layout mode.
 }

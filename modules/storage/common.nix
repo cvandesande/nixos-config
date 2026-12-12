@@ -77,6 +77,8 @@
   # across a reboot is off the table; use a keyed LUKS swap if that is ever wanted.
   swapContent = {
     type = "swap";
-    inherit swapRandomEncryption swapPriority swapDiscardPolicy;
+    randomEncryption = swapRandomEncryption;
+    priority = swapPriority;
+    discardPolicy = swapDiscardPolicy;
   };
 }

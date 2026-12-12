@@ -2,15 +2,15 @@
 # nodes) instead of an import-time function call, so host configs diff cleanly
 # and nixos-option can explain them. All content comes from common.nix.
 
-{ config, lib, ... }:
+{ config, lib, pkgs, ... }:
 
 let
   cfg = config.storage.layout;
 
-  # types.path so hosts can write /dev/... literals; the check is only there
-  # to catch stray relative paths at eval time.
-  devType = lib.types.addCheck lib.types.path
-    (p: lib.hasPrefix "/dev/" (toString p));
+  # str, not types.path: by-path PCI names contain colons, which a bare Nix
+  # path literal cannot spell; the check is only there to catch stray relative
+  # paths at eval time.
+  devType = lib.types.addCheck lib.types.str (lib.hasPrefix "/dev/");
 
   # Only explicitly-set values are forwarded; anything left at null falls
   # through to common.nix, which holds the defaults -- set once, everywhere.
@@ -24,6 +24,19 @@ let
   };
 
   c = import ./common.nix overrides;
+
+  # systemd name of the random-key swap mapper = the device path disko
+  # references swap by, without its leading /, with / as - and - as x2d --
+  # wholeDisk owns the GPT and calls its partition disk-main-swap,
+  # freePartitions uses the configured node. Lazy, so swapDevice is never
+  # forced in wholeDisk mode.
+  swapMapperName =
+    let
+      swapDevicePath =
+        if cfg.mode == "wholeDisk" then "/dev/disk/by-partlabel/disk-main-swap"
+        else toString cfg.swapDevice;
+    in
+    builtins.replaceStrings [ "/" "-" ] [ "-" "x2d" ] (lib.strings.removePrefix "/" swapDevicePath);
 in
 {
   options.storage.layout = with lib.types; {
@@ -158,6 +171,17 @@ in
           content = c.swapContent;
         };
       };
+    })
+
+    # Workaround: re-probe the mapper device so it exists before the swap unit
+    # starts -- moved here from secure-boot-luks.nix, which hardcoded the
+    # wholeDisk mapper name; this follows whatever device disko actually
+    # references.
+    (lib.mkIf (cfg.swapRandomEncryption != false) {
+      systemd.services."mkswap-${swapMapperName}".serviceConfig.ExecStartPost = [
+        "${pkgs.systemd}/bin/udevadm trigger --action=change /dev/mapper/${swapMapperName}"
+        "${pkgs.systemd}/bin/udevadm settle --timeout=10"
+      ];
     })
   ];
 }

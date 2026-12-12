@@ -29,7 +29,7 @@ in
   # is the only consumer -- re-run it after moving a drive.
   storage.layout = {
     mode = "wholeDisk";
-    device = /dev/disk/by-path/pci-0000:c1:00.0-nvme-1;
+    device = "/dev/disk/by-path/pci-0000:c1:00.0-nvme-1";
     swapSize = "32G";
   };
 

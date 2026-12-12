@@ -16,7 +16,7 @@
   # alias; both link to the same disk.
   storage.layout = {
     mode = "wholeDisk";
-    device = /dev/disk/by-path/pci-0000:03:00.0-ata-1;
+    device = "/dev/disk/by-path/pci-0000:03:00.0-ata-1";
     swapSize = "16G";
   };
 
