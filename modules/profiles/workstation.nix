@@ -80,7 +80,7 @@
           snapshot_preserve = "2d";
           snapshot_preserve_min = "latest";
 
-          # btrbk requires a subvolume entry; /.snapshots is @snapshots from luks-btrfs.nix.
+          # btrbk requires a subvolume entry; /.snapshots is @snapshots from storage/common.nix.
           volume."/" = {
             subvolume."home" = {
               snapshot_dir = "/.snapshots";

@@ -6,7 +6,7 @@
       timeout = 0;
       systemd-boot = {
         enable = lib.mkForce false;
-        configurationLimit = lib.mkDefault 7; # full UKIs on the ESP (espSize in luks-btrfs.nix)
+        configurationLimit = lib.mkDefault 7; # full UKIs on the ESP (espSize in storage.nix)
         editor = false;
       };
 

@@ -8,13 +8,17 @@
 {
   imports = [
     ../../modules/roles/workstation.nix
-    # by-path (PCI slot), not by-id: by-id is the drive's serial and this repo is public. Disko is the only consumer -- re-run it after moving a drive.
-    # This SATA bay also exposes an `ata-1.0` alias; both link to the same disk.
-    (import ../../modules/storage/luks-btrfs.nix {
-      device = "/dev/disk/by-path/pci-0000:03:00.0-ata-1";
-      swapSize = "16G";
-    })
+    ../../modules/storage/storage.nix
   ];
+
+  # by-path (PCI slot), not by-id: by-id is the drive's serial and this repo is public. Disko is
+  # the only consumer -- re-run it after moving a drive. This SATA bay also exposes an `ata-1.0`
+  # alias; both link to the same disk.
+  storage.layout = {
+    mode = "wholeDisk";
+    device = /dev/disk/by-path/pci-0000:03:00.0-ata-1;
+    swapSize = "16G";
+  };
 
   networking.hostName = "nuc";
   networking.hostId = "d95c8e8b";

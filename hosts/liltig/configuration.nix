@@ -22,13 +22,16 @@ in
     (import ./openwebui.nix { inherit lanIfaces; })
     ./stt-proxy.nix
     ../../modules/roles/workstation.nix
-    # by-path (PCI slot), not by-id: by-id is the drive's serial and this repo is public. Disko
-    # is the only consumer -- re-run it after moving a drive.
-    (import ../../modules/storage/luks-btrfs.nix {
-      device = "/dev/disk/by-path/pci-0000:c1:00.0-nvme-1";
-      swapSize = "32G";
-    })
+    ../../modules/storage/storage.nix
   ];
+
+  # by-path (PCI slot), not by-id: by-id is the drive's serial and this repo is public. Disko
+  # is the only consumer -- re-run it after moving a drive.
+  storage.layout = {
+    mode = "wholeDisk";
+    device = /dev/disk/by-path/pci-0000:c1:00.0-nvme-1;
+    swapSize = "32G";
+  };
 
   networking.hostName = "liltig";
   networking.hostId = "534d981c";
