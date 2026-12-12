@@ -14,6 +14,10 @@ The workstation installs use:
 - systemd-boot, with Lanzaboote/Secure Boot where enabled
 - KDE Plasma
 
+`nomad` is a Windows 11 dual boot: Windows keeps its own ESP and partitions,
+NixOS gets a second ESP plus LUKS/Btrfs on the rest of the disk, and the
+bootloader menu defaults to Windows (any keypress opens the menu).
+
 The `nix-vm-*` targets are intentionally simpler: plain ext4, no LUKS, no Btrfs
 subvolumes/compression, and no graphical desktop.
 
@@ -22,12 +26,15 @@ subvolumes/compression, and no graphical desktop.
 The shared Disko layouts live in:
 
 ```text
-modules/storage/luks-btrfs.nix
+modules/storage/storage.nix   # the module: storage.layout.* options
+modules/storage/common.nix    # shared content: subvolumes, mount options, LUKS/swap
 modules/storage/ext4-simple.nix
 ```
 
-Each host's `configuration.nix` imports one of these layouts and supplies only
-its target disk.
+`storage.layout.mode` picks the layout: `wholeDisk` gives Disko the entire GPT,
+`freePartitions` (nomad) formats pre-created nodes only and leaves the partition
+table alone. Each host's `configuration.nix` sets a mode and supplies its target
+disk or node paths.
 During install, set `HOST` to the target being installed. After booting the
 installed system, `HOST=$(hostname)` should match one of these flake outputs.
 
@@ -37,7 +44,7 @@ Host roles:
 | --- | --- | --- | --- |
 | `liltig` | Workstation/virtualisation host | LUKS/Btrfs/swap | KDE Plasma |
 | `nuc` | Workstation | LUKS/Btrfs/swap | KDE Plasma |
-| `nomad` | Laptop (Framework 13 Pro) | LUKS/Btrfs/swap | KDE Plasma |
+| `nomad` | Laptop (Framework 13 Pro) | LUKS/Btrfs/swap, dual boot with Windows 11 | KDE Plasma |
 | `nix-vm-x86_64` | Headless development VM | Plain ext4 | None |
 | `nix-vm-aarch64` | Headless development VM | Plain ext4 | None |
 

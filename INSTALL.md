@@ -46,18 +46,18 @@ Confirm the selected host and inspect its disk config before running Disko:
 ```bash
 echo "$HOST"
 cat "hosts/$HOST/configuration.nix"
-# the device from configuration.nix must appear here
+# the storage.layout device(s) from configuration.nix must appear here
 ls -l /dev/disk/by-path/ | grep -E "nvme|ata"
 # and this is the disk you mean, not just the bay
 lsblk -o NAME,SIZE,MODEL,SERIAL,TRAN
 ```
 
-`device` uses `/dev/disk/by-path/` (the PCI slot) rather than `/dev/disk/by-id/`,
-whose name is the drive's serial: vendor OUI plus unit number, in a public
-repository. The slot path says only which bay the drive is in. Disko is the only
-consumer — a running system mounts `/dev/disk/by-partlabel/disk-main-*` — so a
-drive moved to another bay needs the path updated only before the next Disko
-run.
+`storage.layout.device` uses `/dev/disk/by-path/` (the PCI slot) rather than
+`/dev/disk/by-id/`, whose name is the drive's serial: vendor OUI plus unit
+number, in a public repository. The slot path says only which bay the drive is
+in. Disko is the only consumer — a running system mounts
+`/dev/disk/by-partlabel/disk-main-*` — so a drive moved to another bay needs
+the path updated only before the next Disko run.
 
 The trade-off is the failure mode: a by-id path follows a drive wherever it ends
 up, a by-path path follows the bay, so Disko formats whatever is in that bay.
@@ -66,9 +66,35 @@ the difference between installing on the intended disk and wiping the other one.
 
 ## 4. Partition, format, and mount
 
-For `liltig`, `nuc` and `nomad`, this partitions the disk, creates LUKS,
-formats Btrfs, creates swap, and mounts the new system. For `nix-vm-*`, this
-creates only an EFI system partition and a plain ext4 root filesystem.
+For `liltig`, `nuc` and `nomad`, this creates LUKS, formats Btrfs, creates swap,
+and mounts the new system. For `liltig` and `nuc` that means a fresh GPT over
+the whole disk (`storage.layout.mode = "wholeDisk"`). For `nomad` the disk is
+shared with Windows 11 (`mode = "freePartitions"`): p1–p4 (ESP, reserved, C:,
+recovery) belong to Windows and are never touched, and p5–p7 must already exist
+before Disko runs — Disko formats those three nodes and never runs `mklabel`.
+For `nix-vm-*`, this creates only an EFI system partition and a plain ext4 root
+filesystem.
+
+### nomad only: create p5–p7 first
+
+From Windows (diskmgmt.msc), in the unallocated space after the recovery
+partition, create three unformatted partitions in this order: 1 GB ESP, the
+LUKS root (all remaining space minus swap), 16 GB swap. Then from the installer,
+fix what diskmgmt gets wrong — type GUIDs (it marks everything MS basic data,
+and the firmware needs p5 typed `EF00` to offer it as an ESP) and the swap
+PARTLABEL, which `secure-boot-luks.nix` hardcodes in its mkswap udev workaround:
+
+```bash
+sudo sgdisk /dev/nvme0n1 \
+  --typecode=5:ef00 \
+  --typecode=6:83a05ee1-23e2-45ed-99c4-ce8d3b34dbbb \
+  --typecode=7:0657-f6a7-4a44-284a-4f1d-417803fb2e79 \
+  --change-name=7:disk-main-swap
+```
+
+The three GUIDs are the well-known partition type codes for LUKS and swap
+(`sgdisk --list-types`, or the archived table in the `sgdisk(8)` man page);
+`ef00` is the ESP's short alias.
 
 ```bash
 nix --experimental-features "nix-command flakes" \
@@ -185,6 +211,17 @@ cd ~/nixos-config
 Section 2 clones over HTTPS on purpose: the installer has no SSH keys.
 Only this home-directory checkout needs to push.
 
+On `nomad`, the Windows chainload entry still points at a placeholder ESP UUID.
+Read the real one and rebuild:
+
+```bash
+blkid -s PARTUUID -o value /dev/nvme0n1p1   # into windowsEspGuid in modules/profiles/windows-dualboot.nix
+sudo nixos-rebuild switch --flake ".#$HOST"
+```
+
+The menu should then offer Windows Boot Manager, preselected: an unattended boot
+lands in Windows, any keypress opens the menu.
+
 ## 8. Workstation only: enable Secure Boot, then enroll TPM2 unlock
 
 Skip this section for `nix-vm-*`; it does not use Lanzaboote, Secure Boot
@@ -198,6 +235,12 @@ TPM2 enrollment uses PCR 7 in this config. PCR 7 measures Secure Boot policy, so
 enable and verify Secure Boot before enrolling the TPM2 LUKS token. If Secure
 Boot is enabled, disabled, reset, or re-keyed later, expect to re-enroll the
 TPM2 token using the passphrase.
+
+On `nomad` the same firmware events also trip BitLocker recovery on the Windows
+side once it is enabled: `manage-bde -pause C:` from Windows before a firmware
+update or an `sbctl enroll-keys` re-run, then resume. BitLocker is enabled only
+after the dual boot has proven stable (a rebuild and a Windows update cycle
+without surprises), never before the NixOS install.
 
 ### Verify the signed generation
 
@@ -285,6 +328,13 @@ Disko should create the encrypted partition at:
 /dev/disk/by-partlabel/disk-main-luks
 ```
 
+On `nomad` there is no `disk-main-luks` label — `freePartitions` mode formats
+existing partitions and never names them, so use:
+
+```text
+/dev/disk/by-path/pci-0000:01:00.0-nvme-1-part6
+```
+
 Confirm before enrolling anything:
 
 ```bash
@@ -351,7 +401,7 @@ sudo reboot
 ```
 
 (`crypted` there is the LUKS mapper name, set by `encryptedName` in
-`modules/storage/luks-btrfs.nix` — not a typo for "encrypted".)
+`modules/storage/common.nix` — not a typo for "encrypted".)
 
 Normal boot should unlock through TPM2. If it falls back to the passphrase, boot
 with the passphrase and inspect:
