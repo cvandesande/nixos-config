@@ -39,11 +39,14 @@
             <edit name="rgba" mode="assign"><const>rgb</const></edit>
             <edit name="lcdfilter" mode="assign"><const>lcddefault</const></edit>
             <edit name="hinting" mode="assign"><bool>true</bool></edit>
-            <!-- bytecode hinting, not the autohinter: hintfull with autohint off
-                 runs the font's own TrueType instructions and simply renders
-                 unhinted when a font has none, like Windows does -->
+          <!-- bytecode hinting, not the autohinter: autohint off runs the
+               font's own TrueType instructions and simply renders unhinted
+               when a font has none, like Windows does. medium, not full, so
+               cairo rasterises with FT_LOAD_TARGET_NORMAL (integer-pixel grid,
+               like Windows GDI); full + rgba sends it TARGET_LCD, whose
+               subpixel-grid snapping makes Segoe UI's spacing wobble -->
             <edit name="autohint" mode="assign"><bool>false</bool></edit>
-            <edit name="hintstyle" mode="assign"><const>hintfull</const></edit>
+            <edit name="hintstyle" mode="assign"><const>hintmedium</const></edit>
           </match>
 
           <alias binding="same">
