@@ -9,6 +9,7 @@
     ../profiles/applications.nix
     ../profiles/desktop.nix
     ../profiles/dev-toolchain.nix
+    ../profiles/fonts.nix
     ../profiles/secure-boot-luks.nix
     (import ../profiles/unfree.nix).devTools
     (import ../profiles/unfree.nix).desktop

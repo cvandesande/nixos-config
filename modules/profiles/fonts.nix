@@ -1,0 +1,52 @@
+# Font rendering tuned toward Windows' ClearType look: RGB subpixel antialiasing
+# plus TrueType bytecode hinting, which is what makes Segoe UI look so crisp
+# there. nixpkgs FreeType already ships with the bytecode interpreter enabled,
+# so it only needs to be switched on per-font here.
+#
+# Segoe UI itself is not in nixpkgs any more (the Microsoft font packages were
+# removed over EULA concerns), so Inter stands in for UI text and is aliased to
+# sans-serif below. The KDE side of the same tuning lives in the [Xft] block in
+# desktop.nix -- Plasma reads its rendering settings from kdeglobals, not from
+# fontconfig, so the two must agree.
+
+{ pkgs, ... }:
+
+{
+  fonts = {
+    # dejavu, noto, liberation, ... (fonts.defaultFonts)
+    enableDefaultPackages = true;
+
+    packages = with pkgs; [
+      inter     # closest free match to Segoe UI at UI sizes
+      carlito   # metric-compatible with Calibri, for foreign documents
+    ];
+
+    fontconfig = {
+      # per-user font cache rebuilt by a systemd user service
+      enable = true;
+
+      localConf = ''
+        <?xml version="1.0"?>
+        <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+        <fontconfig>
+          <match target="font">
+            <edit name="antialias" mode="assign"><bool>true</bool></edit>
+            <edit name="rgba" mode="assign"><const>rgb</const></edit>
+            <edit name="lcdfilter" mode="assign"><const>lcddefault</const></edit>
+            <edit name="hinting" mode="assign"><bool>true</bool></edit>
+            <!-- bytecode hinting, not the autohinter: hintfull with autohint off
+                 runs the font's own TrueType instructions and simply renders
+                 unhinted when a font has none, like Windows does -->
+            <edit name="autohint" mode="assign"><bool>false</bool></edit>
+            <edit name="hintstyle" mode="assign"><const>hintfull</const></edit>
+          </match>
+
+          <alias binding="same">
+            <family>sans-serif</family>
+            <prefer><family>Inter</family></prefer>
+          </alias>
+        </fontconfig>
+      '';
+    };
+  };
+}

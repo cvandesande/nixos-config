@@ -123,6 +123,15 @@ in
   environment.etc."xdg/kdeglobals".text = ''
     [Icons]
     Theme=Papirus-Dark
+
+    # Plasma takes its font rendering from here, not from fontconfig, so keep
+    # this in sync with localConf in profiles/fonts.nix. A user's own
+    # ~/.config/kdeglobals (the Fonts KCM) overrides these defaults.
+    [Xft]
+    antialias=true
+    hinting=true
+    hintstyle=hintfull
+    rgba=rgb
   '';
 
   # NumLock on at the login screen (KDE: 0 = on, 1 = off, 2 = leave unchanged).
