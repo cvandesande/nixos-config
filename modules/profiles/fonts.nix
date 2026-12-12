@@ -35,17 +35,28 @@
         <?xml version="1.0"?>
         <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
         <fontconfig>
+          <!-- default: smooth subpixel text (like Windows' DirectWrite
+               "natural" mode, how modern Windows browsers render web text);
+               gridfitting uninstructed or web fonts makes spacing wobble
+               under Firefox's subpixel positioning -->
           <match target="font">
             <edit name="antialias" mode="assign"><bool>true</bool></edit>
             <edit name="rgba" mode="assign"><const>rgb</const></edit>
             <edit name="lcdfilter" mode="assign"><const>lcddefault</const></edit>
             <edit name="hinting" mode="assign"><bool>true</bool></edit>
-          <!-- bytecode hinting, not the autohinter: autohint off runs the
-               font's own TrueType instructions and simply renders unhinted
-               when a font has none, like Windows does. medium, not full, so
-               cairo rasterises with FT_LOAD_TARGET_NORMAL (integer-pixel grid,
-               like Windows GDI); full + rgba sends it TARGET_LCD, whose
-               subpixel-grid snapping makes Segoe UI's spacing wobble -->
+            <edit name="autohint" mode="assign"><bool>true</bool></edit>
+            <edit name="hintstyle" mode="assign"><const>hintslight</const></edit>
+          </match>
+
+          <!-- exception: the desktop UI stack gets GDI-style gridfitting,
+               which is what makes Segoe UI look crisp on Windows -->
+          <match target="font">
+            <test name="family">
+              <string>Segoe UI</string>
+              <string>Segoe UI Variable Text</string>
+              <string>Segoe UI Variable Display</string>
+              <string>Segoe UI Variable Small</string>
+            </test>
             <edit name="autohint" mode="assign"><bool>false</bool></edit>
             <edit name="hintstyle" mode="assign"><const>hintmedium</const></edit>
           </match>
