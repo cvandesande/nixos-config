@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.9.0",
+  "lastChangelogVersion": "1.10.0",
   "defaultThinkingLevel": "xhigh",
   "defaultTools": [
     "+codemode"
@@ -11,6 +11,6 @@
     "npm:pi-token-speed"
   ],
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.6.0"
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.6.1"
   }
 }
