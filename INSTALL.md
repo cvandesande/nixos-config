@@ -55,8 +55,9 @@ lsblk -o NAME,SIZE,MODEL,SERIAL,TRAN
 `storage.layout.device` uses `/dev/disk/by-path/` (the PCI slot) rather than
 `/dev/disk/by-id/`, whose name is the drive's serial: vendor OUI plus unit
 number, in a public repository. The slot path says only which bay the drive is
-in. Disko is the only consumer — a running system mounts
-`/dev/disk/by-partlabel/disk-main-*` — so a drive moved to another bay needs
+in. Disko is the only consumer — wholeDisk mode mounts
+`/dev/disk/by-partlabel/disk-main-*`, freePartitions mode (nomad) mounts the
+configured nodes directly — so a drive moved to another bay needs
 the path updated only before the next Disko run.
 
 The trade-off is the failure mode: a by-id path follows a drive wherever it ends
@@ -81,20 +82,19 @@ From Windows (diskmgmt.msc), in the unallocated space after the recovery
 partition, create three unformatted partitions in this order: 1 GB ESP, the
 LUKS root (all remaining space minus swap), 16 GB swap. Then from the installer,
 fix what diskmgmt gets wrong — type GUIDs (it marks everything MS basic data,
-and the firmware needs p5 typed `EF00` to offer it as an ESP) and the swap
-PARTLABEL, which `secure-boot-luks.nix` hardcodes in its mkswap udev workaround:
+and the firmware needs p5 typed `EF00` to offer it as an ESP):
 
 ```bash
 sudo sgdisk /dev/nvme0n1 \
   --typecode=5:ef00 \
   --typecode=6:83a05ee1-23e2-45ed-99c4-ce8d3b34dbbb \
-  --typecode=7:0657-f6a7-4a44-284a-4f1d-417803fb2e79 \
-  --change-name=7:disk-main-swap
+  --typecode=7:0657fd6d-a4ab-43c4-84e5-0933c84b4f4f
 ```
 
-The three GUIDs are the well-known partition type codes for LUKS and swap
+The LUKS and swap GUIDs are the well-known partition type codes
 (`sgdisk --list-types`, or the archived table in the `sgdisk(8)` man page);
-`ef00` is the ESP's short alias.
+`ef00` is the ESP's short alias. No PARTLABEL is wanted -- `storage.nix` derives
+the swap udev workaround's unit name from the partition node itself.
 
 ```bash
 nix --experimental-features "nix-command flakes" \
