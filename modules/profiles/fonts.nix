@@ -5,9 +5,12 @@
 #
 # Segoe UI itself is not in nixpkgs any more (the Microsoft font packages were
 # removed over EULA concerns), so Inter stands in for UI text and is aliased to
-# sans-serif below. The KDE side of the same tuning lives in the [Xft] block in
-# desktop.nix -- Plasma reads its rendering settings from kdeglobals, not from
-# fontconfig, so the two must agree.
+# sans-serif below.
+#
+# This file is the only rendering knob: Plasma 6's Fonts KCM reads and writes
+# fontconfig files too (kcms/fonts/kxftconfig.cpp parses the global config and
+# saves to ~/.config/fontconfig/fonts.conf), not kdeglobals as in KDE4, so the
+# localConf below is what Plasma honours until a user overrides it there.
 
 { pkgs, ... }:
 
@@ -22,8 +25,7 @@
     ];
 
     fontconfig = {
-      # per-user font cache rebuilt by a systemd user service
-      enable = true;
+      enable = true; # default on; stated for intent
 
       localConf = ''
         <?xml version="1.0"?>
