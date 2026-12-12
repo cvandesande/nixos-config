@@ -23,6 +23,7 @@
     packages = with pkgs; [
       inter     # closest free match to Segoe UI at UI sizes
       carlito   # metric-compatible with Calibri, for foreign documents
+      cascadia-code   # the Windows Terminal font
       # the real Segoe UI, Calibri, Consolas et al. from Microsoft's eval ISO
       (callPackage ../../pkgs/windows11-fonts/package.nix {})
     ];
