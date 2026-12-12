@@ -11,15 +11,20 @@
     inputs.nixos-hardware.nixosModules.framework-intel-core-ultra-series3
     ../../modules/roles/workstation.nix
     ./qwen4.nix # the Arc B390 llama.cpp server behind llm-start
+    ../../modules/profiles/windows-dualboot.nix
     ../../modules/storage/storage.nix
   ];
 
   # by-path (PCI slot), not by-id: by-id is the drive's serial and this repo is public. Disko
-  # is the only consumer -- re-run it after moving a drive.
+  # is the only consumer -- re-run it after moving a drive. Windows owns p1-p4 (ESP, reserved,
+  # C:, recovery) and its ESP is never touched; p5-p7 were created by the install procedure in
+  # INSTALL.md and are sized there, with the swap PARTLABEL kept at disk-main-swap because
+  # secure-boot-luks.nix hardcodes that label.
   storage.layout = {
-    mode = "wholeDisk";
-    device = /dev/disk/by-path/pci-0000:01:00.0-nvme-1;
-    swapSize = "16G";
+    mode = "freePartitions";
+    espDevice = /dev/disk/by-path/pci-0000:01:00.0-nvme-1-part5;
+    luksDevice = /dev/disk/by-path/pci-0000:01:00.0-nvme-1-part6;
+    swapDevice = /dev/disk/by-path/pci-0000:01:00.0-nvme-1-part7;
   };
 
   networking.hostName = "nomad";
